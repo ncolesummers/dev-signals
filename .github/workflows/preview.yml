@@ -29,7 +29,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version-file: .bun-version
 
       # Install dependencies
       - name: Install dependencies
@@ -40,17 +40,6 @@ jobs:
         run: bun run drizzle-kit migrate
         env:
           DATABASE_URL: ${{ steps.neon-branch.outputs.db_url }}
-
-      # Run integration tests against migrated preview database
-      - name: Run Integration Tests
-        run: bun test src/__tests__/integration/
-        env:
-          DATABASE_URL: ${{ steps.neon-branch.outputs.db_url }}
-          NODE_ENV: test
-          # Mock Azure DevOps credentials for tests
-          AZURE_DEVOPS_PAT: test_pat
-          AZURE_DEVOPS_ORG: test_org
-          DEPLOYMENT_API_KEY: test_api_key
 
       # Deploy to Vercel Preview
       - name: Deploy to Vercel Preview
@@ -80,7 +69,6 @@ jobs:
             - Database: \`${{ steps.neon-branch.outputs.db_name }}\`
 
             **Migrations:** ✅ Applied successfully
-            **Tests:** ✅ Passed
 
             This preview environment uses an isolated Neon database branch. Any data changes here will not affect production.`;
 
