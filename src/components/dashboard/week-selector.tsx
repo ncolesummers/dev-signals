@@ -12,6 +12,7 @@ import {
   formatWeekRange,
   getCurrentWeek,
   getWeekIdentifier,
+  shiftWeek,
 } from "@/lib/utils/week";
 
 export interface WeekOption {
@@ -79,7 +80,7 @@ function generateWeekOptions(count: number): WeekOption[] {
     let label: string;
     if (i === 0) {
       // Current week
-      label = `Current Week (${range})`;
+      label = `Current Week, in progress (${range})`;
     } else {
       // Historical weeks
       label = `Week ${weekNumber}, ${year} (${range})`;
@@ -147,19 +148,24 @@ export function WeekSelector({
 }
 
 /**
- * Hook to manage week selection state
+ * Holds the selected week.
+ *
+ * Starts on the last complete week, because the current week is partial
+ * until Sunday and nearly empty on a Monday.
+ *
+ * The week is null until the component has mounted. "This week" depends on
+ * the clock, and the page is prerendered at build time, so choosing a week
+ * during render would bake the build date into the HTML.
  *
  * @example
- * ```tsx
  * const { selectedWeek, setSelectedWeek } = useWeekSelection();
- *
- * <WeekSelector value={selectedWeek} onValueChange={setSelectedWeek} />
- * ```
  */
 export function useWeekSelection() {
-  const [selectedWeek, setSelectedWeek] = React.useState(() =>
-    getCurrentWeek(),
-  );
+  const [selectedWeek, setSelectedWeek] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    setSelectedWeek((week) => week ?? shiftWeek(getCurrentWeek(), -1));
+  }, []);
 
   return {
     selectedWeek,

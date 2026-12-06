@@ -29,6 +29,13 @@ global.Node = window.Node as unknown as typeof globalThis.Node;
 global.DocumentFragment =
   window.DocumentFragment as unknown as typeof globalThis.DocumentFragment;
 
+// Globals the select component reaches for when its list opens
+global.MutationObserver =
+  window.MutationObserver as unknown as typeof globalThis.MutationObserver;
+global.getComputedStyle = window.getComputedStyle.bind(
+  window,
+) as unknown as typeof globalThis.getComputedStyle;
+
 // Add missing Web APIs that PGlite needs
 global.window.encodeURIComponent = encodeURIComponent;
 global.window.decodeURIComponent = decodeURIComponent;

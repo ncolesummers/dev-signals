@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import "@testing-library/jest-dom";
-import { getCurrentWeek } from "@/lib/utils/week";
+import { getCurrentWeek, shiftWeek } from "@/lib/utils/week";
 import {
   useWeekSelection,
   WeekSelector,
@@ -184,13 +184,12 @@ describe("useWeekSelection Hook", () => {
     );
   }
 
-  test("should initialize with current week", () => {
+  test("should initialize with the last complete week", () => {
     render(<TestComponent />);
 
     const selectedWeek = screen.getByTestId("selected-week");
-    const currentWeek = getCurrentWeek();
 
-    expect(selectedWeek).toHaveTextContent(currentWeek);
+    expect(selectedWeek).toHaveTextContent(shiftWeek(getCurrentWeek(), -1));
   });
 
   test("should update selected week when setSelectedWeek is called", () => {

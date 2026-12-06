@@ -12,6 +12,7 @@
 import { and, eq, gt, gte, isNotNull, lte, sql } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { pullRequests } from "@/lib/db/schema";
+import { PR_SIZE_LIMITS } from "./pr-size";
 
 export interface PercentileMetric {
   p50_hours: number | null;
@@ -19,14 +20,7 @@ export interface PercentileMetric {
   count: number;
 }
 
-/**
- * Largest number of files changed for each size bucket. XL is anything
- * above the L limit.
- *
- * Size is measured in files because Azure DevOps does not report lines
- * added or deleted for a pull request.
- */
-export const PR_SIZE_LIMITS = { xs: 2, s: 5, m: 10, l: 20 } as const;
+export { PR_SIZE_LIMITS };
 
 export interface PRSizeDistribution {
   xs: number; // 1 to 2 files

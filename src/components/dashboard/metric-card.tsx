@@ -10,9 +10,10 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import type { MetricStatus } from "@/lib/dashboard/status";
 import { cn } from "@/lib/utils";
 
-export type MetricStatus = "success" | "warning" | "critical";
+export type { MetricStatus };
 
 export interface MetricCardProps {
   /**
@@ -41,7 +42,7 @@ export interface MetricCardProps {
    * - warning: Yellow (needs attention)
    * - critical: Red (off target)
    */
-  status: MetricStatus;
+  status: MetricStatus | null;
 
   /**
    * Trend direction compared to previous period
@@ -50,6 +51,19 @@ export interface MetricCardProps {
    * - "same": No significant change
    */
   trend?: "up" | "down" | "same";
+
+  /**
+   * Whether the trend is an improvement. Up is good for some metrics and
+   * bad for others, so the colour follows this and not the direction.
+   * @default "neutral"
+   */
+  trendSentiment?: "good" | "bad" | "neutral";
+
+  /**
+   * A second line under the value, such as the 90th percentile and the
+   * sample size
+   */
+  detail?: string;
 
   /**
    * Whether the metric is currently loading
@@ -101,6 +115,8 @@ export function MetricCard({
   description,
   status,
   trend,
+  trendSentiment = "neutral",
+  detail,
   isLoading = false,
   error,
   onRetry,
@@ -111,18 +127,18 @@ export function MetricCard({
     success: {
       variant: "default" as const,
       label: "On Target",
-      className: "bg-green-500 hover:bg-green-600 text-white border-green-500",
+      className: "bg-green-700 hover:bg-green-700 text-white border-green-700",
     },
     warning: {
       variant: "secondary" as const,
       label: "Needs Attention",
       className:
-        "bg-yellow-500 hover:bg-yellow-600 text-white border-yellow-500",
+        "bg-amber-200 hover:bg-amber-200 text-amber-950 border-amber-300",
     },
     critical: {
       variant: "destructive" as const,
       label: "Off Target",
-      className: "bg-red-500 hover:bg-red-600 text-white border-red-500",
+      className: "bg-red-700 hover:bg-red-700 text-white border-red-700",
     },
   };
 
@@ -147,17 +163,20 @@ export function MetricCard({
       role="article"
     >
       <CardHeader>
-        <div className="flex items-start justify-between">
-          <div className="flex-1">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
             <CardTitle className="text-lg">{name}</CardTitle>
             {description && (
               <CardDescription className="mt-1">{description}</CardDescription>
             )}
           </div>
-          {!isLoading && !error && (
+          {!isLoading && !error && status && (
             <Badge
               variant={statusConfig[status].variant}
-              className={statusConfig[status].className}
+              className={cn(
+                "shrink-0 whitespace-nowrap",
+                statusConfig[status].className,
+              )}
               aria-label={`Status: ${statusConfig[status].label}`}
             >
               {statusConfig[status].label}
@@ -197,37 +216,47 @@ export function MetricCard({
             )}
           </div>
         ) : (
-          <div className="flex items-baseline justify-between">
-            <div className="flex items-baseline space-x-2">
-              {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-label provides screen reader context for metric value */}
-              <span
-                className="text-4xl font-bold"
-                aria-label={`Value: ${formattedValue}${unit ? ` ${unit}` : ""}`}
-              >
-                {formattedValue}
-              </span>
-              {unit && (
-                <span className="text-lg text-muted-foreground">{unit}</span>
+          <div className="space-y-1">
+            <div className="flex items-baseline justify-between">
+              <div className="flex items-baseline space-x-2">
+                {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-label provides screen reader context for metric value */}
+                <span
+                  className="text-4xl font-bold"
+                  aria-label={`Value: ${formattedValue}${unit ? ` ${unit}` : ""}`}
+                >
+                  {formattedValue}
+                </span>
+                {unit && (
+                  <span className="text-lg text-muted-foreground">{unit}</span>
+                )}
+              </div>
+
+              {TrendIcon && (
+                // biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-label provides screen reader context for trend direction
+                <div
+                  className={cn("flex items-center space-x-1", {
+                    "text-green-700 dark:text-green-500":
+                      trendSentiment === "good",
+                    "text-red-700 dark:text-red-500": trendSentiment === "bad",
+                    "text-muted-foreground": trendSentiment === "neutral",
+                  })}
+                  aria-label={`Trend: ${trend}`}
+                >
+                  <TrendIcon className="h-5 w-5" aria-hidden="true" />
+                  <span className="sr-only">
+                    {trend === "up" && "Trending up"}
+                    {trend === "down" && "Trending down"}
+                    {trend === "same" && "No change"}
+                    {trendSentiment === "good" &&
+                      " from the week before, an improvement"}
+                    {trendSentiment === "bad" &&
+                      " from the week before, a regression"}
+                  </span>
+                </div>
               )}
             </div>
-
-            {TrendIcon && (
-              // biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-label provides screen reader context for trend direction
-              <div
-                className={cn("flex items-center space-x-1", {
-                  "text-green-600": trend === "up",
-                  "text-red-600": trend === "down",
-                  "text-gray-600": trend === "same",
-                })}
-                aria-label={`Trend: ${trend}`}
-              >
-                <TrendIcon className="h-5 w-5" aria-hidden="true" />
-                <span className="sr-only">
-                  {trend === "up" && "Trending up"}
-                  {trend === "down" && "Trending down"}
-                  {trend === "same" && "No change"}
-                </span>
-              </div>
+            {detail && (
+              <p className="text-sm text-muted-foreground">{detail}</p>
             )}
           </div>
         )}

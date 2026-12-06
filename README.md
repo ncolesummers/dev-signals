@@ -4,20 +4,27 @@ Engineering metrics dashboard for DORA and pull request flow, built on Azure Dev
 
 DevSignals reads pull request and pipeline history from an Azure DevOps organization, stores it in Postgres, and calculates weekly delivery metrics as medians and 90th percentiles. The metrics are served through a JSON API and a dashboard. Everything is measured at the team and project level, never per person.
 
+![The dashboard in demo mode: metric cards for the selected week above six twelve-week trend charts](./docs/dashboard.png)
+
+The screenshot is the demo, which runs on synthetic data.
+
 ## Status
 
-The project is partway through a refresh. This table describes the code as it stands, including the parts that are not finished.
+What the code does today, including what it does not.
 
-| Metric | Calculation and API | On the dashboard | Where the data comes from today |
+| Metric | API | On the dashboard | Where the data comes from |
 | --- | --- | --- | --- |
-| Deployment frequency | Yes | Yes | Runs of your deploy pipelines in Azure Pipelines. Which pipelines and branches count as production is configurable. |
-| Lead time for changes | Yes | Yes | Each successful deployment is linked to the pull requests merged into its repository since the previous one. |
-| Change failure rate | Yes | Yes | Deploy pipeline runs that failed or only partially succeeded. Rollbacks are not identified separately. |
-| Time to recovery | Yes | Yes | From a failed deployment to the next successful deployment of the same repository. |
-| PR cycle time (p50, p90) | Yes | No | Azure DevOps pull requests. |
-| PR review wait (p50, p90) | Yes | No | Azure DevOps pull request threads. |
-| PR size distribution | Yes | No | Files changed in each pull request's latest iteration. Azure DevOps does not report line counts. |
-| Flaky pipeline rate, CI success rate | Calculation only | No | Azure Pipelines builds. |
+| Deployment frequency | Yes | Card and trend chart | Runs of your deploy pipelines in Azure Pipelines. Which pipelines and branches count as production is configurable. |
+| Lead time for changes (p50, p90) | Yes | Card and trend chart | Each successful deployment is linked to the pull requests merged into its repository since the previous one. |
+| Change failure rate | Yes | Card and trend chart | Deploy pipeline runs that failed or only partially succeeded. Rollbacks are not identified separately. |
+| Time to recovery (p50, p90) | Yes | Card | From a failed deployment to the next successful deployment of the same repository. |
+| PR cycle time (p50, p90) | Yes | Card and trend chart | Azure DevOps pull requests. |
+| PR review wait (p50, p90) | Yes | Card and trend chart | Azure DevOps pull request threads. |
+| PR size distribution | Yes | Card and distribution chart | Files changed in each pull request's latest iteration. Azure DevOps does not report line counts. |
+| Flaky pipeline rate | Yes | Card | Azure Pipelines builds. |
+| CI success rate | Yes | No | Azure Pipelines builds. |
+
+Ingestion is tested against a fake of the Azure DevOps client, and has not been run against a live organization since it was reworked.
 
 ## Run the demo
 
@@ -34,7 +41,7 @@ You need [Bun](https://bun.sh), ideally the version in `.bun-version`.
 
 How the demo stays honest:
 
-- The generator in `src/lib/demo` produces objects shaped like Azure DevOps API responses, and the seeder runs them through the same transformers and flaky run detection as real ingestion. Deployments are not seeded: they are derived from the generated deploy pipeline runs by the same job that runs after real ingestion. The demo cannot show a value that real ingestion could not produce, so the gaps in the status table above are visible in the demo too.
+- The generator in `src/lib/demo` produces objects shaped like Azure DevOps API responses, and the seeder runs them through the same transformers and flaky run detection as real ingestion. Deployments are not seeded: they are derived from the generated deploy pipeline runs by the same job that runs after real ingestion. The demo cannot show a value that real ingestion could not produce.
 - Demo mode takes precedence over `DATABASE_URL`. A demo process never opens a connection to a real database.
 - The ingestion and deployment endpoints keep their authentication in demo mode. No secrets get default values.
 - The data always reaches the present. Each day of history is generated from its own seed, so two runs on the same day show the same data. From one day to the next the same pull requests are opened on the same days, but durations and failure rates shift a little, because each team's pace is modelled relative to today. Set `DEMO_NOW` to an ISO 8601 timestamp to pin it.
@@ -75,7 +82,9 @@ On Vercel, `vercel.json` schedules both ingestions daily. Both endpoints require
 
 **API.** Route handlers under `src/app/api/metrics` expose each metric by ISO week, for example `GET /api/metrics/pr-cycle-time?week=2025-W02&project=name`, plus `GET /api/metrics/dora` for the four deployment metrics in one response. Pass `allProjects=true` for a per-project breakdown. `GET /api/metrics/weekly?end=2026-W10&weeks=12&project=name` returns every metric for up to 26 consecutive weeks, computed with one grouped query per table. Weeks with no data come back with null percentiles and rates, not zeros, and each percentile carries its sample size. `POST /api/deployments` records a deployment and requires an API key.
 
-**UI.** `/dashboard` is a client-rendered page with a week selector and one card per deployment metric, each showing the value, a status against its target, and the direction of change from the previous week. Components are built on shadcn/ui and Tailwind CSS.
+**UI.** `/dashboard` is a client-rendered page that draws everything from one request to the weekly endpoint. A week selector and a project filter sit above eight metric cards and six charts of the twelve weeks ending with the selected one. Each card shows the value, the 90th percentile and sample size where they apply, a status against the metric's target, and the change from the week before, coloured by whether that change is an improvement. The page opens on the last complete week, because the current week is partial. Components are built on shadcn/ui and Tailwind CSS.
+
+The charts are SVG rendered by React components in `src/components/charts`, with no charting library. The geometry (axis ticks, scales, line paths with gaps for empty weeks, hit testing) is pure functions in `src/lib/charts/scale.ts`. The two percentiles of a metric share one axis that starts at zero. Each chart can be read three ways: by pointer, with a crosshair and readout; by keyboard, as a slider that the arrow keys step through and that announces each week's values; and as a table of the same numbers.
 
 ## Testing
 
@@ -86,11 +95,11 @@ bun run typecheck   # TypeScript, strict mode
 bun run test:e2e    # Playwright, against a demo-mode production build
 ```
 
-- **Unit tests** cover the transformers, review timestamp rules, the Azure DevOps client helpers (configuration, retry, rate limiting, timeouts) and week arithmetic.
+- **Unit tests** cover the transformers, review timestamp rules, the Azure DevOps client helpers (configuration, retry, rate limiting, timeouts), week arithmetic, chart geometry, and the status and trend rules.
 - **Ingestion tests** run the real ingestion code against an in-memory fake of the Azure DevOps client and assert on the rows written, covering paging, re-runs, updates, retries, partial failures and flaky run detection. The fake follows the SDK's runtime behavior. Ingestion has not been re-run against a live Azure DevOps organization since these changes.
 - **Integration tests** run the metric SQL, the API route handlers and the demo seeder against [PGlite](https://pglite.dev), which is Postgres compiled to WebAssembly and running in process. The schema comes from the committed migration files, so tests run against the same DDL as production. No Docker or external database is involved.
-- **Component tests** render the dashboard components with Testing Library and happy-dom.
-- **End-to-end tests** in `e2e/` drive a production build with Playwright. The suite starts its own server in demo mode with the clock pinned, compares what the page shows with what the API returns, and checks that the write endpoints still reject unauthenticated calls.
+- **Component tests** render the cards, the charts and the whole dashboard page with Testing Library and happy-dom, with the API replaced by canned responses. They cover gaps in a line, keyboard and pointer exploration, the table views, loading and error states, and responses that arrive out of order.
+- **End-to-end tests** in `e2e/` drive a production build with Playwright. The suite starts its own server in demo mode with the clock pinned, compares what the cards, chart readouts and tables show with what the API returns, runs axe against the page in light and dark mode, checks the layout at phone and desktop widths, and checks that the write endpoints still reject unauthenticated calls.
 
 CI runs lint, type checking, all Bun test suites with a 60% per-file coverage threshold, a production build, and the Playwright suite.
 

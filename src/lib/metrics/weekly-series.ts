@@ -16,7 +16,7 @@ import { db } from "@/lib/db/client";
 import { rowsOf } from "@/lib/db/rows";
 import { ciRuns, deployments, pullRequests } from "@/lib/db/schema";
 import { getWeekBoundaries, weeksEndingAt } from "@/lib/utils/week";
-import { PR_SIZE_LIMITS } from "./pr-metrics";
+import { PR_SIZE_LIMITS } from "./pr-size";
 
 /** Median and 90th percentile of a duration, with the sample size */
 export interface DurationStat {

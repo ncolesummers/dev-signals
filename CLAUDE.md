@@ -126,7 +126,7 @@ If MCP endpoint is not available:
 1. **Ingestion** (`src/lib/ingestion/`): reads pull requests and pipeline builds from the Azure DevOps REST API and upserts them.
 2. **Calculation** (`src/lib/metrics/`): computes each metric in SQL for a date range, on demand. There is no batch aggregation.
 3. **API** (`src/app/api/`): one route per metric, keyed by ISO week, plus ingestion triggers and a deployment recording endpoint.
-4. **Dashboard** (`src/app/dashboard/`): client-rendered page that calls the API.
+4. **Dashboard** (`src/app/dashboard/`): client-rendered page that reads `GET /api/metrics/weekly` and draws metric cards and SVG charts. Chart geometry is pure functions in `src/lib/charts/`, and card statuses and formatting are in `src/lib/dashboard/`.
 
 ### Ingestion
 
@@ -205,7 +205,8 @@ src/
 │   ├── layout.tsx
 │   └── page.tsx             # Landing page
 ├── components/
-│   ├── dashboard/           # MetricCard, WeekSelector and their tests
+│   ├── charts/              # TrendChart, ColumnChart, ChartCard and their tests
+│   ├── dashboard/           # MetricCard, WeekSelector, ProjectSelector and their tests
 │   └── ui/                  # shadcn/ui primitives
 ├── lib/
 │   ├── db/                  # Schema, client, PGlite for tests and demo
