@@ -77,18 +77,19 @@ These read the `pull_requests` table. Draft pull requests are excluded, and a pu
 
 ### PR size distribution
 
-- **Definition:** merged pull requests bucketed by `additions + deletions`.
+- **Definition:** merged pull requests bucketed by the number of files they change.
 
-| Bucket | Lines changed |
+| Bucket | Files changed |
 | --- | --- |
-| XS | 0 to 50 |
-| S | 51 to 200 |
-| M | 201 to 500 |
-| L | 501 to 1000 |
-| XL | more than 1000 |
+| XS | 1 to 2 |
+| S | 3 to 5 |
+| M | 6 to 10 |
+| L | 11 to 20 |
+| XL | more than 20 |
 
-- **Target:** 80% of pull requests are S or smaller.
-- **Limitation:** ingestion does not fetch line counts yet. `additions` and `deletions` are stored as zero, so every pull request is counted as XS.
+- **Target:** 80% of pull requests are M or smaller.
+- **Why files and not lines:** Azure DevOps does not report lines added or deleted for a pull request. The file count comes from the changes in the pull request's latest iteration, which is the full difference from the target branch.
+- **Limitations:** a file count treats a one-line change and a rewrite of the same file alike, and generated files or lockfiles count like any other. Counting stops at 1000 files. A pull request whose size could not be fetched is left out of the distribution, not counted as small.
 
 ## Pipeline metrics
 

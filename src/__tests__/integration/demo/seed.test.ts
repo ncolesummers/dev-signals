@@ -25,6 +25,7 @@ import {
   calculatePRCycleTime,
   calculatePRCycleTimeByProject,
   calculatePRReviewWaitTime,
+  calculatePRSizeDistribution,
 } from "@/lib/metrics/pr-metrics";
 import { getWeekBoundaries } from "@/lib/utils/week";
 
@@ -79,13 +80,28 @@ describe("demo seeding", () => {
     expect(flaky).toHaveLength(result.flakyRuns);
   });
 
-  test("leaves columns empty that real ingestion cannot fill", async () => {
+  test("leaves line counts empty, because Azure DevOps does not report them", async () => {
     const [sizes] = await db
       .select({
         lines: sql<number>`cast(coalesce(sum(${pullRequests.additions} + ${pullRequests.deletions}), 0) as integer)`,
       })
       .from(pullRequests);
     expect(sizes.lines).toBe(0);
+  });
+
+  test("gives every pull request a size in files, mostly small", async () => {
+    // Wider than the history window, so nothing generated falls outside it
+    const from = new Date(NOW.getTime() - 100 * 24 * 60 * 60 * 1000);
+    const sizes = await calculatePRSizeDistribution(from, NOW);
+
+    const merged = dataset.pullRequests.filter(
+      ({ pr }) => pr.status === 3 && !pr.isDraft,
+    );
+    expect(sizes.total).toBe(merged.length);
+    expect(sizes.xs + sizes.s).toBeGreaterThan(sizes.l + sizes.xl);
+    for (const bucket of ["xs", "s", "m", "l", "xl"] as const) {
+      expect(sizes[bucket]).toBeGreaterThan(0);
+    }
   });
 
   test("derives deployments, their pull requests and recoveries from pipeline runs", async () => {

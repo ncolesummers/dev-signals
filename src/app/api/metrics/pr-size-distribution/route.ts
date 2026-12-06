@@ -2,8 +2,8 @@
  * PR Size Distribution API Endpoint
  * GET /api/metrics/pr-size-distribution
  *
- * Calculates the distribution of PR sizes (by lines changed) for merged PRs in a given week.
- * Categorizes PRs into 5 buckets: XS (0-50), S (51-200), M (201-500), L (501-1000), XL (1000+).
+ * Calculates the distribution of PR sizes (by files changed) for merged PRs in a given week.
+ * Categorizes PRs into 5 buckets: XS (1-2 files), S (3-5), M (6-10), L (11-20), XL (more than 20).
  *
  * Query Parameters:
  * - week: Optional ISO 8601 week identifier (e.g., "2025-W02"). Defaults to current week.

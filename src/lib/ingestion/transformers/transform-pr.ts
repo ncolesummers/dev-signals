@@ -5,10 +5,12 @@
  * Includes review timestamp enrichment logic.
  */
 
+import type { IGitApi } from "azure-devops-node-api/GitApi";
 import type { IdentityRef } from "azure-devops-node-api/interfaces/common/VSSInterfaces";
 import {
   CommentType,
   type GitPullRequest,
+  type GitPullRequestChange,
   type GitPullRequestCommentThread,
   type IdentityRefWithVote,
 } from "azure-devops-node-api/interfaces/GitInterfaces";
@@ -46,11 +48,13 @@ export interface TransformedPullRequest {
 }
 
 /**
- * Review timestamp enrichment result
+ * Fields that need extra API calls per pull request
  */
-export interface ReviewTimestamps {
+export interface PullRequestEnrichment {
   firstReviewAt: Date | null;
   approvedAt: Date | null;
+  /** 0 when the size is not known */
+  changedFiles: number;
 }
 
 // ============================================================================
@@ -187,37 +191,117 @@ export function calculateApprovedAt(
   return earliest(approverThreads);
 }
 
+// ============================================================================
+// Size
+// ============================================================================
+
+/** Stop counting changed files here. Anything this large is XL many times over. */
+export const MAX_COUNTED_FILES = 1000;
+const CHANGES_PAGE_SIZE = 100;
+
 /**
- * Fetch a pull request's threads and reviewers and derive its review
- * timestamps.
+ * Number of files in a list of pull request changes.
  *
- * @throws If either API call fails after retries. The caller decides
- *   whether to store the pull request without review timestamps.
+ * Folder entries are skipped, and a file is counted once however many
+ * entries mention it.
  */
-export async function enrichPRReviewTimestamps(
+export function countChangedFiles(entries: GitPullRequestChange[]): number {
+  const paths = new Set<string>();
+  let unnamed = 0;
+  for (const entry of entries) {
+    if (entry.item?.isFolder) continue;
+    const path = entry.item?.path ?? entry.originalPath;
+    if (path) paths.add(path);
+    else unnamed++;
+  }
+  return paths.size + unnamed;
+}
+
+/**
+ * Counts the files a pull request changes, from its latest iteration.
+ *
+ * An iteration is one push to the pull request. The changes of the latest
+ * iteration are the whole difference from the target branch, which is what
+ * a reviewer sees.
+ */
+async function fetchChangedFileCount(
+  context: IngestionContext,
+  gitApi: IGitApi,
+  repoId: string,
+  prId: number,
+  projectName: string,
+): Promise<number> {
+  const iterations = await callApi(
+    context,
+    `list iterations for pull request ${prId}`,
+    () => gitApi.getPullRequestIterations(repoId, prId, projectName),
+  );
+  const latest = Math.max(0, ...iterations.map((i) => i.id ?? 0));
+  if (latest === 0) return 0;
+
+  const entries: GitPullRequestChange[] = [];
+  let skip = 0;
+  while (entries.length < MAX_COUNTED_FILES) {
+    const from = skip;
+    const page = await callApi(
+      context,
+      `list changes for pull request ${prId}`,
+      () =>
+        gitApi.getPullRequestIterationChanges(
+          repoId,
+          prId,
+          latest,
+          projectName,
+          CHANGES_PAGE_SIZE,
+          from,
+        ),
+    );
+    entries.push(...(page.changeEntries ?? []));
+    // The response says where the next page starts, and 0 when there is none
+    if (!page.nextSkip || page.nextSkip <= skip) break;
+    skip = page.nextSkip;
+  }
+
+  return Math.min(countChangedFiles(entries), MAX_COUNTED_FILES);
+}
+
+// ============================================================================
+// Enrichment
+// ============================================================================
+
+/**
+ * Fetch what the pull request listing does not include: review timestamps,
+ * from threads and reviewers, and size, from the latest iteration.
+ *
+ * @throws If an API call fails after retries. The caller decides whether to
+ *   store the pull request without these fields.
+ */
+export async function enrichPullRequest(
   context: IngestionContext,
   pr: GitPullRequest,
   projectName: string,
-): Promise<ReviewTimestamps> {
+): Promise<PullRequestEnrichment> {
   const repoId = pr.repository?.id;
   const prId = pr.pullRequestId;
   if (!repoId || !prId) {
-    return { firstReviewAt: null, approvedAt: null };
+    return { firstReviewAt: null, approvedAt: null, changedFiles: 0 };
   }
 
   const gitApi = await context.connection.getGitApi();
-  const [threads, reviewers] = await Promise.all([
+  const [threads, reviewers, changedFiles] = await Promise.all([
     callApi(context, `list threads for pull request ${prId}`, () =>
       gitApi.getThreads(repoId, prId, projectName),
     ),
     callApi(context, `list reviewers for pull request ${prId}`, () =>
       gitApi.getPullRequestReviewers(repoId, prId, projectName),
     ),
+    fetchChangedFileCount(context, gitApi, repoId, prId, projectName),
   ]);
 
   return {
     firstReviewAt: calculateFirstReviewAt(threads, pr.createdBy),
     approvedAt: calculateApprovedAt(reviewers, threads),
+    changedFiles,
   };
 }
 
@@ -229,7 +313,7 @@ export async function enrichPRReviewTimestamps(
  * Transform Azure DevOps PR into database schema format
  *
  * Maps Azure DevOps GitPullRequest to the database pull_requests table schema.
- * Note: This does not include review timestamp enrichment - call enrichPRReviewTimestamps
+ * Note: This does not include review timestamp enrichment - call enrichPullRequests
  * separately to populate firstReviewAt and approvedAt.
  *
  * @param pr - Azure DevOps pull request object
@@ -256,11 +340,11 @@ export function transformPullRequest(
     state = "closed";
   }
 
-  // Calculate additions and deletions (may not be available in basic API)
-  // We'll default to 0 if not available - enrichment can happen later
-  const additions = 0; // Not available in basic PR API
-  const deletions = 0; // Not available in basic PR API
-  const changedFiles = 0; // Not available in basic PR API
+  // Azure DevOps does not report lines added or deleted. Size is the number
+  // of files changed, which enrichment fills in.
+  const additions = 0;
+  const deletions = 0;
+  const changedFiles = 0;
 
   // Extract labels from PR (if available)
   const labels: string[] = pr.labels?.map((label) => label.name || "") || [];

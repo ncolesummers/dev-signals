@@ -10,6 +10,7 @@ import { ciRuns, deployments, pullRequests } from "@/lib/db/schema";
 import { testDb as db, initializeTestSchema } from "@/lib/db/test-client";
 import { ingestPullRequests } from "@/lib/ingestion/azure-devops";
 import { transformCIRun } from "@/lib/ingestion/transformers/transform-ci-run";
+import { MAX_COUNTED_FILES } from "@/lib/ingestion/transformers/transform-pr";
 import {
   type FakeOrganization,
   fakeConnection,
@@ -117,6 +118,7 @@ describe("ingestPullRequests", () => {
       prsEnriched: 0,
       prsWithReviews: 0,
       prsWithApprovals: 0,
+      prsUnchanged: 0,
       enrichmentErrors: 0,
       errors: [],
       deployments: {
@@ -256,6 +258,135 @@ describe("ingestPullRequests", () => {
       .from(deployments)
       .orderBy(asc(deployments.startedAt));
     expect(rows.map((row) => row.relatedPRs)).toEqual([[], [7]]);
+  });
+
+  test("stores the number of files changed in the latest iteration", async () => {
+    const { run, callsTo } = ingest(
+      organization([pullRequest(1), pullRequest(2)], {
+        changedFiles: { 1: 7 },
+      }),
+    );
+
+    await run();
+
+    const rows = await db
+      .select()
+      .from(pullRequests)
+      .orderBy(asc(pullRequests.prNumber));
+    expect(rows.map((row) => row.changedFiles)).toEqual([7, 3]);
+    // Positional argument 2 of getPullRequestIterationChanges is the iteration
+    expect(
+      new Set(callsTo("getPullRequestIterationChanges").map((c) => c.args[2])),
+    ).toEqual(new Set([2]));
+  });
+
+  test("pages through the changes of a pull request with many files", async () => {
+    const { run, callsTo } = ingest(
+      organization([pullRequest(1)], { changedFiles: { 1: 250 } }),
+    );
+
+    await run();
+
+    const [row] = await db.select().from(pullRequests);
+    expect(row.changedFiles).toBe(250);
+    // Positional argument 5 is skip
+    expect(
+      callsTo("getPullRequestIterationChanges").map((c) => c.args[5]),
+    ).toEqual([0, 100, 200]);
+  });
+
+  test("stops counting files at 1000", async () => {
+    const { run, callsTo } = ingest(
+      organization([pullRequest(1)], { changedFiles: { 1: 5000 } }),
+    );
+
+    await run();
+
+    const [row] = await db.select().from(pullRequests);
+    expect(row.changedFiles).toBe(MAX_COUNTED_FILES);
+    expect(callsTo("getPullRequestIterationChanges")).toHaveLength(10);
+  });
+
+  test("does not call the API again for a closed pull request it has stored in full", async () => {
+    const merged = pullRequest(1, {
+      status: PullRequestStatus.Completed,
+      closedDate: hoursAgo(20),
+    });
+    const org = organization([merged, pullRequest(2)]);
+    await ingest(org).run();
+
+    const { run, callsTo } = ingest(org);
+    const second = await run();
+
+    expect(second.prsUnchanged).toBe(1);
+    expect(second.prsIngested).toBe(0);
+    expect(second.prsUpdated).toBe(0);
+    // Only the open pull request is looked at again
+    for (const method of [
+      "getThreads",
+      "getPullRequestReviewers",
+      "getPullRequestIterations",
+      "getPullRequestIterationChanges",
+    ]) {
+      expect(callsTo(method).map((call) => call.args[1])).toEqual([2]);
+    }
+  });
+
+  test("fetches a closed pull request again when it was stored without a size", async () => {
+    const merged = pullRequest(1, {
+      status: PullRequestStatus.Completed,
+      closedDate: hoursAgo(20),
+    });
+    let failing = true;
+    const org = organization([merged], {
+      changedFiles: { 1: 4 },
+      beforeCall: ({ method }) => {
+        if (failing && method === "getPullRequestIterations") {
+          throw new Error("404 Not Found");
+        }
+      },
+    });
+    const first = await ingest(org).run();
+    expect(first.enrichmentErrors).toBe(1);
+
+    failing = false;
+    const second = await ingest(org).run();
+
+    expect(second.prsUnchanged).toBe(0);
+    expect(second.prsUpdated).toBe(1);
+    const [row] = await db.select().from(pullRequests);
+    expect(row.changedFiles).toBe(4);
+  });
+
+  test("fetches a closed pull request again when it has been reopened and changed", async () => {
+    const closedAt = hoursAgo(20);
+    await ingest(
+      organization([
+        pullRequest(1, {
+          status: PullRequestStatus.Abandoned,
+          closedDate: closedAt,
+        }),
+      ]),
+    ).run();
+
+    const { run } = ingest(
+      organization(
+        [
+          pullRequest(1, {
+            status: PullRequestStatus.Completed,
+            closedDate: hoursAgo(1),
+          }),
+        ],
+        { changedFiles: { 1: 9 } },
+      ),
+    );
+    const second = await run();
+
+    expect(second.prsUnchanged).toBe(0);
+    expect(second.prsUpdated).toBe(1);
+    const [row] = await db.select().from(pullRequests);
+    expect(row.state).toBe("merged");
+    expect(row.changedFiles).toBe(9);
   });
 
   test("writes nothing when run again over the same pull requests", async () => {

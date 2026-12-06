@@ -16,7 +16,7 @@ The project is partway through a refresh. This table describes the code as it st
 | Time to recovery | Yes | Yes | From a failed deployment to the next successful deployment of the same repository. |
 | PR cycle time (p50, p90) | Yes | No | Azure DevOps pull requests. |
 | PR review wait (p50, p90) | Yes | No | Azure DevOps pull request threads. |
-| PR size distribution | Yes | No | Ingestion does not fetch line counts yet, so every pull request lands in the smallest bucket. |
+| PR size distribution | Yes | No | Files changed in each pull request's latest iteration. Azure DevOps does not report line counts. |
 | Flaky pipeline rate, CI success rate | Calculation only | No | Azure Pipelines builds. |
 
 ## Run the demo
@@ -63,7 +63,7 @@ By default, a production deployment is a completed run of a pipeline whose name 
 
 ## How it works
 
-**Ingestion.** `src/lib/ingestion` discovers every project in the organization, then pages through pull requests and pipeline builds from the last 90 days using `azure-devops-node-api`. Pure transformer functions map the API responses to table rows. Pull requests get a second pass that reads review threads to find the first review by someone other than the author, and the approval time. After builds are stored, one SQL statement marks runs as flaky when the same pipeline both passed and failed on the same commit within 24 hours. Every API call is rate limited, timed out and retried on transient failures, and a project, repository or record that fails is reported without stopping the rest. Writes are upserts, so ingestion can be re-run safely.
+**Ingestion.** `src/lib/ingestion` discovers every project in the organization, then pages through pull requests and pipeline builds from the last 90 days using `azure-devops-node-api`. Pure transformer functions map the API responses to table rows. Each pull request that can still change gets a second pass that reads its review threads, to find the first review by someone other than the author and the approval time, and its latest iteration, to count the files it changes. Pull requests already stored after they closed are skipped, so runs after the first make few calls. After builds are stored, one SQL statement marks runs as flaky when the same pipeline both passed and failed on the same commit within 24 hours. Every API call is rate limited, timed out and retried on transient failures, and a project, repository or record that fails is reported without stopping the rest. Writes are upserts, so ingestion can be re-run safely.
 
 After either ingestion, `src/lib/ingestion/deployments.ts` derives production deployments from the stored runs of the configured deploy pipelines. It links each successful deployment to the pull requests merged into its repository since the previous successful one, and stamps each failed deployment with the completion time of the next success. That is four SQL statements, and the result is a pure function of the stored runs and the rule, so it is safe to repeat and it corrects itself when the rule changes.
 

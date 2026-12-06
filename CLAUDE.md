@@ -131,8 +131,8 @@ If MCP endpoint is not available:
 ### Ingestion
 
 - `azure-devops-client.ts`: environment validation with Zod, connection setup, project discovery, and `callApi`, which every Azure DevOps call goes through for rate limiting, a timeout and retries. `createIngestionContext` builds the config, connection and clock for a run; tests pass their own.
-- `transformers/`: pure functions that map API responses to table rows. `transform-pr.ts` also derives first review and approval times from comment threads.
-- `azure-devops.ts`: pull request ingestion (fetch, transform, enrich, upsert).
+- `transformers/`: pure functions that map API responses to table rows. `transform-pr.ts` also derives first review and approval times from comment threads and votes, and counts changed files.
+- `azure-devops.ts`: pull request ingestion (fetch, transform, enrich, upsert). Closed pull requests already stored with a size are skipped without API calls.
 - `azure-pipelines.ts`: build ingestion. Pages by queue time, because the SDK does not expose the REST API's continuation token.
 - `flaky-detection.ts`: one SQL statement that marks flaky runs after builds are stored.
 - `types.ts`: shared result and config types.

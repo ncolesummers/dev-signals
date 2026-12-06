@@ -21,6 +21,7 @@ import { transformCIRun } from "@/lib/ingestion/transformers/transform-ci-run";
 import {
   calculateApprovedAt,
   calculateFirstReviewAt,
+  countChangedFiles,
   transformPullRequest,
 } from "@/lib/ingestion/transformers/transform-pr";
 import { type DemoDataset, generateDemoDataset } from "./dataset";
@@ -72,10 +73,11 @@ export async function loadDataset(
   now: Date,
 ): Promise<SeedResult> {
   const prRows = dataset.pullRequests.map(
-    ({ projectName, pr, threads, reviewers }) => ({
+    ({ projectName, pr, threads, reviewers, changes }) => ({
       ...transformPullRequest(pr, projectName, dataset.org),
       firstReviewAt: calculateFirstReviewAt(threads, pr.createdBy),
       approvedAt: calculateApprovedAt(reviewers, threads),
+      changedFiles: countChangedFiles(changes),
     }),
   );
   for (const batch of batches(prRows)) {

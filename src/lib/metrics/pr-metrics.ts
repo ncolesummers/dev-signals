@@ -9,7 +9,7 @@
  * All metrics exclude draft PRs and return results in hours.
  */
 
-import { and, eq, gte, isNotNull, lte, sql } from "drizzle-orm";
+import { and, eq, gt, gte, isNotNull, lte, sql } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { pullRequests } from "@/lib/db/schema";
 
@@ -19,12 +19,22 @@ export interface PercentileMetric {
   count: number;
 }
 
+/**
+ * Largest number of files changed for each size bucket. XL is anything
+ * above the L limit.
+ *
+ * Size is measured in files because Azure DevOps does not report lines
+ * added or deleted for a pull request.
+ */
+export const PR_SIZE_LIMITS = { xs: 2, s: 5, m: 10, l: 20 } as const;
+
 export interface PRSizeDistribution {
-  xs: number; // 0-50 lines
-  s: number; // 51-200 lines
-  m: number; // 201-500 lines
-  l: number; // 501-1000 lines
-  xl: number; // 1000+ lines
+  xs: number; // 1 to 2 files
+  s: number; // 3 to 5 files
+  m: number; // 6 to 10 files
+  l: number; // 11 to 20 files
+  xl: number; // more than 20 files
+  /** Merged pull requests whose size is known */
   total: number;
   percentages: {
     xs: number;
@@ -32,6 +42,36 @@ export interface PRSizeDistribution {
     m: number;
     l: number;
     xl: number;
+  };
+}
+
+const files = pullRequests.changedFiles;
+const { xs: XS, s: S, m: M, l: L } = PR_SIZE_LIMITS;
+
+/** One count per size bucket, shared by the two distribution queries */
+const sizeBucketCounts = {
+  xs: sql<number>`cast(count(*) filter (where ${files} <= ${XS}) as integer)`,
+  s: sql<number>`cast(count(*) filter (where ${files} > ${XS} and ${files} <= ${S}) as integer)`,
+  m: sql<number>`cast(count(*) filter (where ${files} > ${S} and ${files} <= ${M}) as integer)`,
+  l: sql<number>`cast(count(*) filter (where ${files} > ${M} and ${files} <= ${L}) as integer)`,
+  xl: sql<number>`cast(count(*) filter (where ${files} > ${L}) as integer)`,
+  total: sql<number>`cast(count(*) as integer)`,
+};
+
+type SizeCounts = Omit<PRSizeDistribution, "percentages">;
+
+function withPercentages(counts: SizeCounts): PRSizeDistribution {
+  const share = (count: number) =>
+    counts.total > 0 ? (count / counts.total) * 100 : 0;
+  return {
+    ...counts,
+    percentages: {
+      xs: share(counts.xs),
+      s: share(counts.s),
+      m: share(counts.m),
+      l: share(counts.l),
+      xl: share(counts.xl),
+    },
   };
 }
 
@@ -317,24 +357,13 @@ export async function calculatePRReviewWaitTimeByProject(
 
 /**
  * Calculates PR size distribution for merged PRs within a time window.
- * Categorizes PRs by total lines changed (additions + deletions) into 5 buckets:
- * XS (0-50), S (51-200), M (201-500), L (501-1000), XL (1000+).
  *
- * @param startDate - Start of time window (inclusive)
- * @param endDate - End of time window (inclusive)
- * @param projectName - Optional project filter
- * @returns Distribution with counts and percentages for each bucket
+ * Pull requests are bucketed by files changed (see PR_SIZE_LIMITS). A pull
+ * request whose size has not been fetched is left out, not counted as small.
  *
- * @example
- * const distribution = await calculatePRSizeDistribution(
- *   new Date("2025-01-06T00:00:00Z"),
- *   new Date("2025-01-12T23:59:59Z"),
- *   "my-project"
- * );
- * // Returns: {
- * //   xs: 10, s: 15, m: 8, l: 5, xl: 2, total: 40,
- * //   percentages: { xs: 25, s: 37.5, m: 20, l: 12.5, xl: 5 }
- * // }
+ * @param startDate - Start of the time window (inclusive)
+ * @param endDate - End of the time window (inclusive)
+ * @param projectName - Optional project name to filter by
  */
 export async function calculatePRSizeDistribution(
   startDate: Date,
@@ -342,53 +371,17 @@ export async function calculatePRSizeDistribution(
   projectName?: string,
 ): Promise<PRSizeDistribution> {
   try {
-    const conditions = [
-      gte(pullRequests.createdAt, startDate),
-      lte(pullRequests.createdAt, endDate),
-      isNotNull(pullRequests.mergedAt),
-      eq(pullRequests.isDraft, false),
-    ];
-
+    const conditions = [...sizedAndMergedBetween(startDate, endDate)];
     if (projectName) {
       conditions.push(eq(pullRequests.projectName, projectName));
     }
 
-    const result = await db
-      .select({
-        xs: sql<number>`cast(coalesce(sum(case when (${pullRequests.additions} + ${pullRequests.deletions}) <= 50 then 1 else 0 end), 0) as integer)`,
-        s: sql<number>`cast(coalesce(sum(case when (${pullRequests.additions} + ${pullRequests.deletions}) > 50 and (${pullRequests.additions} + ${pullRequests.deletions}) <= 200 then 1 else 0 end), 0) as integer)`,
-        m: sql<number>`cast(coalesce(sum(case when (${pullRequests.additions} + ${pullRequests.deletions}) > 200 and (${pullRequests.additions} + ${pullRequests.deletions}) <= 500 then 1 else 0 end), 0) as integer)`,
-        l: sql<number>`cast(coalesce(sum(case when (${pullRequests.additions} + ${pullRequests.deletions}) > 500 and (${pullRequests.additions} + ${pullRequests.deletions}) <= 1000 then 1 else 0 end), 0) as integer)`,
-        xl: sql<number>`cast(coalesce(sum(case when (${pullRequests.additions} + ${pullRequests.deletions}) > 1000 then 1 else 0 end), 0) as integer)`,
-        total: sql<number>`cast(count(*) as integer)`,
-      })
+    const [row] = await db
+      .select(sizeBucketCounts)
       .from(pullRequests)
       .where(and(...conditions));
 
-    const row = result[0];
-
-    // Calculate percentages (handle division by zero)
-    const percentages = {
-      xs: row.total > 0 ? (row.xs / row.total) * 100 : 0,
-      s: row.total > 0 ? (row.s / row.total) * 100 : 0,
-      m: row.total > 0 ? (row.m / row.total) * 100 : 0,
-      l: row.total > 0 ? (row.l / row.total) * 100 : 0,
-      xl: row.total > 0 ? (row.xl / row.total) * 100 : 0,
-    };
-
-    console.log(
-      `[PR Metrics] Size Distribution ${projectName || "Organization"} (${startDate.toISOString()} to ${endDate.toISOString()}): XS=${row.xs} (${percentages.xs.toFixed(1)}%), S=${row.s} (${percentages.s.toFixed(1)}%), M=${row.m} (${percentages.m.toFixed(1)}%), L=${row.l} (${percentages.l.toFixed(1)}%), XL=${row.xl} (${percentages.xl.toFixed(1)}%), total=${row.total}`,
-    );
-
-    return {
-      xs: row.xs,
-      s: row.s,
-      m: row.m,
-      l: row.l,
-      xl: row.xl,
-      total: row.total,
-      percentages,
-    };
+    return withPercentages(row);
   } catch (error) {
     console.error(
       "[PR Metrics] Error calculating PR size distribution:",
@@ -401,74 +394,27 @@ export async function calculatePRSizeDistribution(
 /**
  * Calculates PR size distribution by project for all projects within a time window.
  *
- * @param startDate - Start of time window (inclusive)
- * @param endDate - End of time window (inclusive)
+ * @param startDate - Start of the time window (inclusive)
+ * @param endDate - End of the time window (inclusive)
  * @returns Map of project names to size distributions
- *
- * @example
- * const distributions = await calculatePRSizeDistributionByProject(
- *   new Date("2025-01-06T00:00:00Z"),
- *   new Date("2025-01-12T23:59:59Z")
- * );
- * // Returns: Map {
- * //   "project-a" => { xs: 5, s: 10, m: 3, l: 2, xl: 0, total: 20, percentages: {...} },
- * //   "project-b" => { xs: 8, s: 12, m: 5, l: 3, xl: 2, total: 30, percentages: {...} }
- * // }
  */
 export async function calculatePRSizeDistributionByProject(
   startDate: Date,
   endDate: Date,
 ): Promise<Map<string, PRSizeDistribution>> {
   try {
-    const result = await db
-      .select({
-        projectName: pullRequests.projectName,
-        xs: sql<number>`cast(coalesce(sum(case when (${pullRequests.additions} + ${pullRequests.deletions}) <= 50 then 1 else 0 end), 0) as integer)`,
-        s: sql<number>`cast(coalesce(sum(case when (${pullRequests.additions} + ${pullRequests.deletions}) > 50 and (${pullRequests.additions} + ${pullRequests.deletions}) <= 200 then 1 else 0 end), 0) as integer)`,
-        m: sql<number>`cast(coalesce(sum(case when (${pullRequests.additions} + ${pullRequests.deletions}) > 200 and (${pullRequests.additions} + ${pullRequests.deletions}) <= 500 then 1 else 0 end), 0) as integer)`,
-        l: sql<number>`cast(coalesce(sum(case when (${pullRequests.additions} + ${pullRequests.deletions}) > 500 and (${pullRequests.additions} + ${pullRequests.deletions}) <= 1000 then 1 else 0 end), 0) as integer)`,
-        xl: sql<number>`cast(coalesce(sum(case when (${pullRequests.additions} + ${pullRequests.deletions}) > 1000 then 1 else 0 end), 0) as integer)`,
-        total: sql<number>`cast(count(*) as integer)`,
-      })
+    const rows = await db
+      .select({ projectName: pullRequests.projectName, ...sizeBucketCounts })
       .from(pullRequests)
-      .where(
-        and(
-          gte(pullRequests.createdAt, startDate),
-          lte(pullRequests.createdAt, endDate),
-          isNotNull(pullRequests.mergedAt),
-          eq(pullRequests.isDraft, false),
-        ),
-      )
+      .where(and(...sizedAndMergedBetween(startDate, endDate)))
       .groupBy(pullRequests.projectName);
 
-    const distributions = new Map<string, PRSizeDistribution>();
-
-    for (const row of result) {
-      // Calculate percentages (handle division by zero)
-      const percentages = {
-        xs: row.total > 0 ? (row.xs / row.total) * 100 : 0,
-        s: row.total > 0 ? (row.s / row.total) * 100 : 0,
-        m: row.total > 0 ? (row.m / row.total) * 100 : 0,
-        l: row.total > 0 ? (row.l / row.total) * 100 : 0,
-        xl: row.total > 0 ? (row.xl / row.total) * 100 : 0,
-      };
-
-      distributions.set(row.projectName, {
-        xs: row.xs,
-        s: row.s,
-        m: row.m,
-        l: row.l,
-        xl: row.xl,
-        total: row.total,
-        percentages,
-      });
-
-      console.log(
-        `[PR Metrics] Size Distribution ${row.projectName} (${startDate.toISOString()} to ${endDate.toISOString()}): XS=${row.xs} (${percentages.xs.toFixed(1)}%), S=${row.s} (${percentages.s.toFixed(1)}%), M=${row.m} (${percentages.m.toFixed(1)}%), L=${row.l} (${percentages.l.toFixed(1)}%), XL=${row.xl} (${percentages.xl.toFixed(1)}%), total=${row.total}`,
-      );
-    }
-
-    return distributions;
+    return new Map(
+      rows.map(({ projectName, ...counts }) => [
+        projectName,
+        withPercentages(counts),
+      ]),
+    );
   } catch (error) {
     console.error(
       "[PR Metrics] Error calculating PR size distribution by project:",
@@ -476,4 +422,14 @@ export async function calculatePRSizeDistributionByProject(
     );
     throw error;
   }
+}
+
+function sizedAndMergedBetween(startDate: Date, endDate: Date) {
+  return [
+    gte(pullRequests.createdAt, startDate),
+    lte(pullRequests.createdAt, endDate),
+    isNotNull(pullRequests.mergedAt),
+    eq(pullRequests.isDraft, false),
+    gt(pullRequests.changedFiles, 0),
+  ];
 }

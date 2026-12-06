@@ -15,6 +15,7 @@ import {
   calculatePRReviewWaitTimeByProject,
   calculatePRSizeDistribution,
   calculatePRSizeDistributionByProject,
+  PR_SIZE_LIMITS,
 } from "@/lib/metrics/pr-metrics";
 
 // ============================================================================
@@ -626,398 +627,181 @@ describe("PR Metrics", () => {
     });
   });
 
+  // Size is measured in files changed: XS 1-2, S 3-5, M 6-10, L 11-20,
+  // XL more than 20.
+  let nextSizeTestPr = 1;
+
+  /** Inserts merged pull requests created inside the test week */
+  async function insertMerged(
+    changedFiles: number,
+    overrides: Partial<typeof pullRequests.$inferInsert> = {},
+    count = 1,
+  ) {
+    const createdAt = new Date("2025-01-08T10:00:00Z");
+    const rows = Array.from({ length: count }, () => ({
+      prNumber: nextSizeTestPr++,
+      repoName: "test-repo",
+      orgName: "test-org",
+      projectName: "test-project",
+      title: "Sized change",
+      author: "test-author",
+      state: "merged",
+      createdAt,
+      updatedAt: createdAt,
+      mergedAt: new Date("2025-01-08T11:00:00Z"),
+      isDraft: false,
+      changedFiles,
+      ...overrides,
+    }));
+    await db.insert(pullRequests).values(rows);
+  }
+
   describe("calculatePRSizeDistribution", () => {
-    test("should return zero distribution when no PRs exist", async () => {
+    test("returns zero counts and percentages when there are no pull requests", async () => {
       const result = await calculatePRSizeDistribution(startDate, endDate);
 
-      expect(result.total).toBe(0);
+      expect(result).toEqual({
+        xs: 0,
+        s: 0,
+        m: 0,
+        l: 0,
+        xl: 0,
+        total: 0,
+        percentages: { xs: 0, s: 0, m: 0, l: 0, xl: 0 },
+      });
+    });
+
+    test.each([
+      [1, "xs"],
+      [2, "xs"],
+      [3, "s"],
+      [5, "s"],
+      [6, "m"],
+      [10, "m"],
+      [11, "l"],
+      [20, "l"],
+      [21, "xl"],
+      [400, "xl"],
+    ] as const)(
+      "puts a pull request changing %i files in %s",
+      async (changedFiles, bucket) => {
+        await insertMerged(changedFiles);
+
+        const result = await calculatePRSizeDistribution(startDate, endDate);
+
+        expect(result.total).toBe(1);
+        expect(result[bucket]).toBe(1);
+        expect(result.percentages[bucket]).toBe(100);
+      },
+    );
+
+    test("uses the limits it exports", () => {
+      expect(PR_SIZE_LIMITS).toEqual({ xs: 2, s: 5, m: 10, l: 20 });
+    });
+
+    test("reports each bucket's share of the total", async () => {
+      await insertMerged(1, {}, 10);
+      await insertMerged(4, {}, 15);
+      await insertMerged(8, {}, 8);
+      await insertMerged(15, {}, 5);
+      await insertMerged(50, {}, 2);
+
+      const result = await calculatePRSizeDistribution(startDate, endDate);
+
+      expect(result).toMatchObject({
+        xs: 10,
+        s: 15,
+        m: 8,
+        l: 5,
+        xl: 2,
+        total: 40,
+      });
+      expect(result.percentages.xs).toBeCloseTo(25, 5);
+      expect(result.percentages.s).toBeCloseTo(37.5, 5);
+      expect(result.percentages.m).toBeCloseTo(20, 5);
+      expect(result.percentages.l).toBeCloseTo(12.5, 5);
+      expect(result.percentages.xl).toBeCloseTo(5, 5);
+    });
+
+    test("leaves out a pull request whose size is not known", async () => {
+      await insertMerged(4);
+      await insertMerged(0);
+
+      const result = await calculatePRSizeDistribution(startDate, endDate);
+
+      // Counting it would put it in XS and make the team look better
+      expect(result.total).toBe(1);
       expect(result.xs).toBe(0);
-      expect(result.s).toBe(0);
-      expect(result.m).toBe(0);
-      expect(result.l).toBe(0);
-      expect(result.xl).toBe(0);
-      expect(result.percentages.xs).toBe(0);
-      expect(result.percentages.s).toBe(0);
-      expect(result.percentages.m).toBe(0);
-      expect(result.percentages.l).toBe(0);
-      expect(result.percentages.xl).toBe(0);
+      expect(result.s).toBe(1);
     });
 
-    test("should categorize PRs into correct size buckets", async () => {
-      const baseDate = new Date("2025-01-08T10:00:00Z");
-
-      // Test data: [additions, deletions, expected_bucket]
-      const testPRs = [
-        // XS: 0-50 lines
-        { additions: 0, deletions: 0, bucket: "xs" }, // 0 lines
-        { additions: 25, deletions: 25, bucket: "xs" }, // 50 lines (boundary)
-        { additions: 30, deletions: 10, bucket: "xs" }, // 40 lines
-        // S: 51-200 lines
-        { additions: 30, deletions: 21, bucket: "s" }, // 51 lines (boundary)
-        { additions: 100, deletions: 100, bucket: "s" }, // 200 lines (boundary)
-        { additions: 150, deletions: 25, bucket: "s" }, // 175 lines
-        // M: 201-500 lines
-        { additions: 150, deletions: 51, bucket: "m" }, // 201 lines (boundary)
-        { additions: 300, deletions: 200, bucket: "m" }, // 500 lines (boundary)
-        { additions: 400, deletions: 50, bucket: "m" }, // 450 lines
-        // L: 501-1000 lines
-        { additions: 300, deletions: 201, bucket: "l" }, // 501 lines (boundary)
-        { additions: 600, deletions: 400, bucket: "l" }, // 1000 lines (boundary)
-        { additions: 700, deletions: 100, bucket: "l" }, // 800 lines
-        // XL: 1000+ lines
-        { additions: 600, deletions: 401, bucket: "xl" }, // 1001 lines (boundary)
-        { additions: 5000, deletions: 5000, bucket: "xl" }, // 10,000 lines
-        { additions: 15000, deletions: 5000, bucket: "xl" }, // 20,000 lines
-      ];
-
-      for (let i = 0; i < testPRs.length; i++) {
-        const createdAt = new Date(baseDate);
-        const mergedAt = new Date(baseDate);
-        mergedAt.setHours(mergedAt.getHours() + 1);
-
-        await db.insert(pullRequests).values({
-          prNumber: i + 1,
-          repoName: "test-repo",
-          orgName: "test-org",
-          projectName: "test-project",
-          title: `PR ${i + 1}`,
-          author: "test-author",
-          state: "merged",
-          createdAt,
-          updatedAt: createdAt,
-          mergedAt,
-          isDraft: false,
-          additions: testPRs[i].additions,
-          deletions: testPRs[i].deletions,
-        });
-      }
-
-      const result = await calculatePRSizeDistribution(startDate, endDate);
-
-      expect(result.total).toBe(15);
-      expect(result.xs).toBe(3); // 0, 50, 40 lines
-      expect(result.s).toBe(3); // 51, 200, 175 lines
-      expect(result.m).toBe(3); // 201, 500, 450 lines
-      expect(result.l).toBe(3); // 501, 1000, 800 lines
-      expect(result.xl).toBe(3); // 1001, 10000, 20000 lines
-
-      // Verify percentages (each bucket has 3 PRs out of 15 = 20%)
-      expect(result.percentages.xs).toBeCloseTo(20, 1);
-      expect(result.percentages.s).toBeCloseTo(20, 1);
-      expect(result.percentages.m).toBeCloseTo(20, 1);
-      expect(result.percentages.l).toBeCloseTo(20, 1);
-      expect(result.percentages.xl).toBeCloseTo(20, 1);
-
-      // Percentages should sum to 100%
-      const sum =
-        result.percentages.xs +
-        result.percentages.s +
-        result.percentages.m +
-        result.percentages.l +
-        result.percentages.xl;
-      expect(sum).toBeCloseTo(100, 0);
-    });
-
-    test("should exclude draft PRs from distribution", async () => {
-      const baseDate = new Date("2025-01-08T10:00:00Z");
-
-      // Insert 3 non-draft PRs (XS bucket)
-      for (let i = 0; i < 3; i++) {
-        const createdAt = new Date(baseDate);
-        const mergedAt = new Date(baseDate);
-        mergedAt.setHours(mergedAt.getHours() + 1);
-
-        await db.insert(pullRequests).values({
-          prNumber: i + 1,
-          repoName: "test-repo",
-          orgName: "test-org",
-          projectName: "test-project",
-          title: `PR ${i + 1}`,
-          author: "test-author",
-          state: "merged",
-          createdAt,
-          updatedAt: createdAt,
-          mergedAt,
-          isDraft: false,
-          additions: 25,
-          deletions: 0,
-        });
-      }
-
-      // Insert 2 draft PRs (should be excluded, even though they're XL)
-      for (let i = 3; i < 5; i++) {
-        const createdAt = new Date(baseDate);
-        const mergedAt = new Date(baseDate);
-        mergedAt.setHours(mergedAt.getHours() + 1);
-
-        await db.insert(pullRequests).values({
-          prNumber: i + 1,
-          repoName: "test-repo",
-          orgName: "test-org",
-          projectName: "test-project",
-          title: `Draft PR ${i + 1}`,
-          author: "test-author",
-          state: "merged",
-          createdAt,
-          updatedAt: createdAt,
-          mergedAt,
-          isDraft: true,
-          additions: 5000,
-          deletions: 5000,
-        });
-      }
-
-      const result = await calculatePRSizeDistribution(startDate, endDate);
-
-      expect(result.total).toBe(3);
-      expect(result.xs).toBe(3);
-      expect(result.xl).toBe(0); // Draft PRs should be excluded
-    });
-
-    test("should only include merged PRs", async () => {
-      const baseDate = new Date("2025-01-08T10:00:00Z");
-
-      // Insert 2 merged PRs (S bucket)
-      for (let i = 0; i < 2; i++) {
-        const createdAt = new Date(baseDate);
-        const mergedAt = new Date(baseDate);
-        mergedAt.setHours(mergedAt.getHours() + 1);
-
-        await db.insert(pullRequests).values({
-          prNumber: i + 1,
-          repoName: "test-repo",
-          orgName: "test-org",
-          projectName: "test-project",
-          title: `Merged PR ${i + 1}`,
-          author: "test-author",
-          state: "merged",
-          createdAt,
-          updatedAt: createdAt,
-          mergedAt,
-          isDraft: false,
-          additions: 75,
-          deletions: 25,
-        });
-      }
-
-      // Insert 3 open PRs (should be excluded)
-      for (let i = 2; i < 5; i++) {
-        const createdAt = new Date(baseDate);
-
-        await db.insert(pullRequests).values({
-          prNumber: i + 1,
-          repoName: "test-repo",
-          orgName: "test-org",
-          projectName: "test-project",
-          title: `Open PR ${i + 1}`,
-          author: "test-author",
-          state: "open",
-          createdAt,
-          updatedAt: createdAt,
+    test.each<[string, Partial<typeof pullRequests.$inferInsert>]>([
+      ["a draft", { isDraft: true }],
+      ["an open pull request", { state: "open", mergedAt: null }],
+      [
+        "an abandoned pull request",
+        {
+          state: "closed",
           mergedAt: null,
-          isDraft: false,
-          additions: 500,
-          deletions: 0,
-        });
-      }
+          closedAt: new Date("2025-01-09T10:00:00Z"),
+        },
+      ],
+      [
+        "a pull request created before the window",
+        { createdAt: new Date("2025-01-05T23:59:59Z") },
+      ],
+      [
+        "a pull request created after the window",
+        { createdAt: new Date("2025-01-13T00:00:00Z") },
+      ],
+    ])("leaves out %s", async (_label, overrides) => {
+      await insertMerged(4);
+      await insertMerged(4, overrides);
 
       const result = await calculatePRSizeDistribution(startDate, endDate);
 
-      expect(result.total).toBe(2);
-      expect(result.s).toBe(2);
-      expect(result.m).toBe(0); // Open PRs should be excluded
+      expect(result.total).toBe(1);
     });
 
-    test("should filter by time window correctly", async () => {
-      // PR before window (XS)
-      await db.insert(pullRequests).values({
-        prNumber: 1,
-        repoName: "test-repo",
-        orgName: "test-org",
-        projectName: "test-project",
-        title: "PR before window",
-        author: "test-author",
-        state: "merged",
-        createdAt: new Date("2025-01-05T23:59:59Z"),
-        updatedAt: new Date("2025-01-05T23:59:59Z"),
-        mergedAt: new Date("2025-01-06T02:00:00Z"),
-        isDraft: false,
-        additions: 10,
-        deletions: 10,
-      });
-
-      // PR within window (S)
-      await db.insert(pullRequests).values({
-        prNumber: 2,
-        repoName: "test-repo",
-        orgName: "test-org",
-        projectName: "test-project",
-        title: "PR within window",
-        author: "test-author",
-        state: "merged",
-        createdAt: new Date("2025-01-08T10:00:00Z"),
-        updatedAt: new Date("2025-01-08T10:00:00Z"),
-        mergedAt: new Date("2025-01-08T14:00:00Z"),
-        isDraft: false,
-        additions: 100,
-        deletions: 0,
-      });
-
-      // PR after window (M)
-      await db.insert(pullRequests).values({
-        prNumber: 3,
-        repoName: "test-repo",
-        orgName: "test-org",
-        projectName: "test-project",
-        title: "PR after window",
-        author: "test-author",
-        state: "merged",
-        createdAt: new Date("2025-01-13T00:00:00Z"),
-        updatedAt: new Date("2025-01-13T00:00:00Z"),
-        mergedAt: new Date("2025-01-13T04:00:00Z"),
-        isDraft: false,
-        additions: 200,
-        deletions: 100,
+    test("counts by when the pull request was created, not merged", async () => {
+      await insertMerged(4, {
+        createdAt: new Date("2025-01-12T22:00:00Z"),
+        mergedAt: new Date("2025-01-20T10:00:00Z"),
       });
 
       const result = await calculatePRSizeDistribution(startDate, endDate);
 
       expect(result.total).toBe(1);
-      expect(result.s).toBe(1);
-      expect(result.xs).toBe(0);
-      expect(result.m).toBe(0);
     });
 
-    test("should filter by project name when specified", async () => {
-      const baseDate = new Date("2025-01-08T10:00:00Z");
+    test("filters by project", async () => {
+      await insertMerged(1, { projectName: "project-a" }, 3);
+      await insertMerged(30, { projectName: "project-b" }, 2);
 
-      // Insert 3 XS PRs for project-a
-      for (let i = 0; i < 3; i++) {
-        const createdAt = new Date(baseDate);
-        const mergedAt = new Date(baseDate);
-        mergedAt.setHours(mergedAt.getHours() + 1);
-
-        await db.insert(pullRequests).values({
-          prNumber: i + 1,
-          repoName: "test-repo",
-          orgName: "test-org",
-          projectName: "project-a",
-          title: `PR ${i + 1}`,
-          author: "test-author",
-          state: "merged",
-          createdAt,
-          updatedAt: createdAt,
-          mergedAt,
-          isDraft: false,
-          additions: 20,
-          deletions: 10,
-        });
-      }
-
-      // Insert 2 XL PRs for project-b
-      for (let i = 0; i < 2; i++) {
-        const createdAt = new Date(baseDate);
-        const mergedAt = new Date(baseDate);
-        mergedAt.setHours(mergedAt.getHours() + 1);
-
-        await db.insert(pullRequests).values({
-          prNumber: i + 10,
-          repoName: "test-repo",
-          orgName: "test-org",
-          projectName: "project-b",
-          title: `PR ${i + 10}`,
-          author: "test-author",
-          state: "merged",
-          createdAt,
-          updatedAt: createdAt,
-          mergedAt,
-          isDraft: false,
-          additions: 2000,
-          deletions: 1000,
-        });
-      }
-
-      const resultA = await calculatePRSizeDistribution(
+      const a = await calculatePRSizeDistribution(
         startDate,
         endDate,
         "project-a",
       );
-      const resultB = await calculatePRSizeDistribution(
+      const b = await calculatePRSizeDistribution(
         startDate,
         endDate,
         "project-b",
       );
+      const none = await calculatePRSizeDistribution(
+        startDate,
+        endDate,
+        "project-c",
+      );
 
-      expect(resultA.total).toBe(3);
-      expect(resultA.xs).toBe(3);
-      expect(resultA.percentages.xs).toBeCloseTo(100, 1);
-
-      expect(resultB.total).toBe(2);
-      expect(resultB.xl).toBe(2);
-      expect(resultB.percentages.xl).toBeCloseTo(100, 1);
-    });
-
-    test("should calculate realistic distribution matching acceptance criteria", async () => {
-      const baseDate = new Date("2025-01-08T10:00:00Z");
-
-      // Realistic distribution: 10 XS, 15 S, 8 M, 5 L, 2 XL (total 40)
-      const distribution = [
-        { count: 10, additions: 25, deletions: 10 }, // XS: 35 lines
-        { count: 15, additions: 100, deletions: 50 }, // S: 150 lines
-        { count: 8, additions: 250, deletions: 100 }, // M: 350 lines
-        { count: 5, additions: 600, deletions: 200 }, // L: 800 lines
-        { count: 2, additions: 1500, deletions: 500 }, // XL: 2000 lines
-      ];
-
-      // Batch insert for performance
-      const prsToInsert = [];
-      let prNumber = 1;
-      for (const bucket of distribution) {
-        for (let i = 0; i < bucket.count; i++) {
-          const createdAt = new Date(baseDate);
-          const mergedAt = new Date(baseDate);
-          mergedAt.setHours(mergedAt.getHours() + 1);
-
-          prsToInsert.push({
-            prNumber: prNumber++,
-            repoName: "test-repo",
-            orgName: "test-org",
-            projectName: "test-project",
-            title: `PR ${prNumber}`,
-            author: "test-author",
-            state: "merged",
-            createdAt,
-            updatedAt: createdAt,
-            mergedAt,
-            isDraft: false,
-            additions: bucket.additions,
-            deletions: bucket.deletions,
-          });
-        }
-      }
-
-      await db.insert(pullRequests).values(prsToInsert);
-
-      const result = await calculatePRSizeDistribution(startDate, endDate);
-
-      expect(result.total).toBe(40);
-      expect(result.xs).toBe(10);
-      expect(result.s).toBe(15);
-      expect(result.m).toBe(8);
-      expect(result.l).toBe(5);
-      expect(result.xl).toBe(2);
-
-      // Expected percentages
-      expect(result.percentages.xs).toBeCloseTo(25, 1); // 10/40 = 25%
-      expect(result.percentages.s).toBeCloseTo(37.5, 1); // 15/40 = 37.5%
-      expect(result.percentages.m).toBeCloseTo(20, 1); // 8/40 = 20%
-      expect(result.percentages.l).toBeCloseTo(12.5, 1); // 5/40 = 12.5%
-      expect(result.percentages.xl).toBeCloseTo(5, 1); // 2/40 = 5%
+      expect(a).toMatchObject({ xs: 3, xl: 0, total: 3 });
+      expect(b).toMatchObject({ xs: 0, xl: 2, total: 2 });
+      expect(none.total).toBe(0);
     });
   });
 
   describe("calculatePRSizeDistributionByProject", () => {
-    test("should return empty map when no PRs exist", async () => {
+    test("returns an empty map when there are no pull requests", async () => {
       const result = await calculatePRSizeDistributionByProject(
         startDate,
         endDate,
@@ -1026,107 +810,58 @@ describe("PR Metrics", () => {
       expect(result.size).toBe(0);
     });
 
-    test("should aggregate by project correctly", async () => {
-      const baseDate = new Date("2025-01-08T10:00:00Z");
-
-      // Project A: 5 XS, 10 S, 3 M, 2 L, 0 XL (total 20)
-      const projectADistribution = [
-        { count: 5, additions: 20, deletions: 10 }, // XS
-        { count: 10, additions: 100, deletions: 0 }, // S
-        { count: 3, additions: 300, deletions: 50 }, // M
-        { count: 2, additions: 700, deletions: 100 }, // L
-      ];
-
-      // Project B: 8 S, 12 M, 5 L, 3 XL, 2 XL (total 30)
-      const projectBDistribution = [
-        { count: 8, additions: 120, deletions: 30 }, // S
-        { count: 12, additions: 250, deletions: 100 }, // M
-        { count: 5, additions: 600, deletions: 150 }, // L
-        { count: 3, additions: 1200, deletions: 300 }, // XL
-        { count: 2, additions: 5000, deletions: 5000 }, // XL
-      ];
-
-      // Batch insert for performance
-      const prsToInsert = [];
-      let prNumber = 1;
-
-      for (const bucket of projectADistribution) {
-        for (let i = 0; i < bucket.count; i++) {
-          const createdAt = new Date(baseDate);
-          const mergedAt = new Date(baseDate);
-          mergedAt.setHours(mergedAt.getHours() + 1);
-
-          prsToInsert.push({
-            prNumber: prNumber++,
-            repoName: "test-repo",
-            orgName: "test-org",
-            projectName: "project-a",
-            title: `PR ${prNumber}`,
-            author: "test-author",
-            state: "merged",
-            createdAt,
-            updatedAt: createdAt,
-            mergedAt,
-            isDraft: false,
-            additions: bucket.additions,
-            deletions: bucket.deletions,
-          });
-        }
-      }
-
-      for (const bucket of projectBDistribution) {
-        for (let i = 0; i < bucket.count; i++) {
-          const createdAt = new Date(baseDate);
-          const mergedAt = new Date(baseDate);
-          mergedAt.setHours(mergedAt.getHours() + 1);
-
-          prsToInsert.push({
-            prNumber: prNumber++,
-            repoName: "test-repo",
-            orgName: "test-org",
-            projectName: "project-b",
-            title: `PR ${prNumber}`,
-            author: "test-author",
-            state: "merged",
-            createdAt,
-            updatedAt: createdAt,
-            mergedAt,
-            isDraft: false,
-            additions: bucket.additions,
-            deletions: bucket.deletions,
-          });
-        }
-      }
-
-      await db.insert(pullRequests).values(prsToInsert);
+    test("returns one distribution per project", async () => {
+      await insertMerged(2, { projectName: "project-a" }, 5);
+      await insertMerged(4, { projectName: "project-a" }, 10);
+      await insertMerged(9, { projectName: "project-a" }, 3);
+      await insertMerged(12, { projectName: "project-a" }, 2);
+      await insertMerged(5, { projectName: "project-b" }, 8);
+      await insertMerged(7, { projectName: "project-b" }, 12);
+      await insertMerged(18, { projectName: "project-b" }, 5);
+      await insertMerged(45, { projectName: "project-b" }, 5);
 
       const result = await calculatePRSizeDistributionByProject(
         startDate,
         endDate,
       );
 
-      expect(result.size).toBe(2);
+      expect([...result.keys()].sort()).toEqual(["project-a", "project-b"]);
+      expect(result.get("project-a")).toMatchObject({
+        xs: 5,
+        s: 10,
+        m: 3,
+        l: 2,
+        xl: 0,
+        total: 20,
+      });
+      expect(result.get("project-a")?.percentages.s).toBeCloseTo(50, 5);
+      expect(result.get("project-b")).toMatchObject({
+        xs: 0,
+        s: 8,
+        m: 12,
+        l: 5,
+        xl: 5,
+        total: 30,
+      });
+      expect(result.get("project-b")?.percentages.xl).toBeCloseTo(100 / 6, 5);
+    });
 
-      const projectA = result.get("project-a");
-      expect(projectA).toBeDefined();
-      expect(projectA?.total).toBe(20);
-      expect(projectA?.xs).toBe(5);
-      expect(projectA?.s).toBe(10);
-      expect(projectA?.m).toBe(3);
-      expect(projectA?.l).toBe(2);
-      expect(projectA?.xl).toBe(0);
-      expect(projectA?.percentages.xs).toBeCloseTo(25, 1); // 5/20 = 25%
-      expect(projectA?.percentages.s).toBeCloseTo(50, 1); // 10/20 = 50%
+    test("agrees with the single-project query", async () => {
+      await insertMerged(3, { projectName: "project-a" }, 4);
+      await insertMerged(0, { projectName: "project-a" }, 2);
+      await insertMerged(25, { projectName: "project-a", isDraft: true });
 
-      const projectB = result.get("project-b");
-      expect(projectB).toBeDefined();
-      expect(projectB?.total).toBe(30);
-      expect(projectB?.xs).toBe(0);
-      expect(projectB?.s).toBe(8);
-      expect(projectB?.m).toBe(12);
-      expect(projectB?.l).toBe(5);
-      expect(projectB?.xl).toBe(5); // 3 + 2 = 5
-      expect(projectB?.percentages.xl).toBeCloseTo(16.67, 1); // 5/30 ≈ 16.67%
+      const byProject = await calculatePRSizeDistributionByProject(
+        startDate,
+        endDate,
+      );
+      const single = await calculatePRSizeDistribution(
+        startDate,
+        endDate,
+        "project-a",
+      );
+
+      expect(byProject.get("project-a")).toEqual(single);
     });
   });
 });
