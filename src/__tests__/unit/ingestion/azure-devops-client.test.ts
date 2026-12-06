@@ -20,6 +20,8 @@ const ENV_KEYS = [
   "AZURE_DEVOPS_REQUEST_TIMEOUT",
   "AZURE_DEVOPS_MAX_RETRIES",
   "AZURE_DEVOPS_RATE_LIMIT_PER_MIN",
+  "AZURE_DEVOPS_DEPLOY_PIPELINES",
+  "AZURE_DEVOPS_DEPLOY_BRANCHES",
 ] as const;
 
 describe("getAzureDevOpsConfig", () => {
@@ -60,6 +62,26 @@ describe("getAzureDevOpsConfig", () => {
       "archived-project",
       "test-sandbox",
     ]);
+  });
+
+  test("reads the deploy pipeline and branch patterns", () => {
+    process.env.AZURE_DEVOPS_DEPLOY_PIPELINES = "ship-*, prod-release ,";
+    process.env.AZURE_DEVOPS_DEPLOY_BRANCHES = "trunk";
+
+    expect(getAzureDevOpsConfig().deployment).toEqual({
+      pipelines: ["ship-*", "prod-release"],
+      branches: ["trunk"],
+    });
+  });
+
+  test("treats an empty pattern setting as an empty list, not as the default", () => {
+    process.env.AZURE_DEVOPS_DEPLOY_PIPELINES = "";
+    process.env.AZURE_DEVOPS_DEPLOY_BRANCHES = "";
+
+    expect(getAzureDevOpsConfig().deployment).toEqual({
+      pipelines: [],
+      branches: [],
+    });
   });
 
   test("parses numeric overrides", () => {
