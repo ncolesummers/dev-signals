@@ -9,6 +9,7 @@ import {
   useWeekSelection,
   WeekSelector,
 } from "@/components/dashboard/week-selector";
+import { formatWeekRange } from "@/lib/utils/week";
 
 /**
  * DORA Metrics Response Type
@@ -332,9 +333,8 @@ export default function DashboardPage() {
       {metrics && !isLoading && !error && (
         <div className="text-sm text-muted-foreground">
           <p>
-            Showing metrics for {metrics.week} (
-            {new Date(metrics.startDate).toLocaleDateString()} -{" "}
-            {new Date(metrics.endDate).toLocaleDateString()})
+            Showing metrics for {metrics.week} ({formatWeekRange(metrics.week)},
+            UTC)
           </p>
         </div>
       )}
