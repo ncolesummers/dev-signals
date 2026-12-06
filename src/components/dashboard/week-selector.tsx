@@ -9,8 +9,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
+  formatWeekRange,
   getCurrentWeek,
-  getWeekBoundaries,
   getWeekIdentifier,
 } from "@/lib/utils/week";
 
@@ -64,22 +64,12 @@ function generateWeekOptions(count: number): WeekOption[] {
 
   for (let i = 0; i < count; i++) {
     // Calculate date for this week (going backwards from today)
-    const targetDate = new Date(today);
-    targetDate.setDate(today.getDate() - i * 7);
+    const targetDate = new Date(today.getTime() - i * 7 * 24 * 60 * 60 * 1000);
 
     // Get week identifier
     const weekIdentifier = getWeekIdentifier(targetDate);
 
-    // Get week boundaries for formatting
-    const { startDate, endDate } = getWeekBoundaries(weekIdentifier);
-
-    // Format dates for display
-    const startMonth = startDate.toLocaleDateString("en-US", {
-      month: "short",
-    });
-    const startDay = startDate.getDate();
-    const endMonth = endDate.toLocaleDateString("en-US", { month: "short" });
-    const endDay = endDate.getDate();
+    const range = formatWeekRange(weekIdentifier);
 
     // Extract week number and year from identifier
     const [year, weekPart] = weekIdentifier.split("-");
@@ -89,10 +79,10 @@ function generateWeekOptions(count: number): WeekOption[] {
     let label: string;
     if (i === 0) {
       // Current week
-      label = `Current Week (${startMonth} ${startDay} - ${endMonth} ${endDay})`;
+      label = `Current Week (${range})`;
     } else {
       // Historical weeks
-      label = `Week ${weekNumber}, ${year} (${startMonth} ${startDay} - ${endMonth} ${endDay})`;
+      label = `Week ${weekNumber}, ${year} (${range})`;
     }
 
     options.push({

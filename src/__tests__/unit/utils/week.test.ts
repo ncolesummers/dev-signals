@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  formatWeekRange,
   getCurrentWeek,
   getWeekBoundaries,
   getWeekIdentifier,
@@ -202,5 +203,36 @@ describe("Week Utilities", () => {
         expect(originalDate.getTime()).toBeLessThanOrEqual(endDate.getTime());
       }
     });
+  });
+});
+
+describe("formatWeekRange", () => {
+  test("formats the Monday to Sunday range", () => {
+    expect(formatWeekRange("2026-W10")).toBe("Mar 2 - Mar 8");
+  });
+
+  test("handles a week that spans two months", () => {
+    expect(formatWeekRange("2026-W14")).toBe("Mar 30 - Apr 5");
+  });
+
+  test("handles a week that spans two years", () => {
+    expect(formatWeekRange("2026-W01")).toBe("Dec 29 - Jan 4");
+  });
+
+  test("rejects an invalid identifier", () => {
+    expect(() => formatWeekRange("2026-10")).toThrow("Invalid week identifier");
+  });
+});
+
+describe("getWeekIdentifier and UTC", () => {
+  test("uses the UTC date, not the local one, near a week boundary", () => {
+    // Monday 00:30 UTC is still Sunday evening in the Americas
+    expect(getWeekIdentifier(new Date("2026-03-09T00:30:00Z"))).toBe(
+      "2026-W11",
+    );
+    // Sunday 23:30 UTC is already Monday in Asia and Oceania
+    expect(getWeekIdentifier(new Date("2026-03-08T23:30:00Z"))).toBe(
+      "2026-W10",
+    );
   });
 });

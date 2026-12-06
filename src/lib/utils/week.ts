@@ -84,8 +84,11 @@ export function getCurrentWeek(): string {
  */
 export function getWeekIdentifier(date: Date): string {
   // Copy date to avoid mutation
+  // Weeks are defined in UTC everywhere, so read the UTC calendar date. Using
+  // local date parts would put late Sunday evening in the Americas into the
+  // wrong week relative to the API.
   const d = new Date(
-    Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()),
+    Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()),
   );
 
   // Set to nearest Thursday (current date + 4 - current day number)
@@ -122,4 +125,23 @@ export function isValidWeekIdentifier(weekIdentifier: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Formats a week's date range for display, for example "Mar 2 - Mar 8".
+ *
+ * Dates are rendered in UTC because week boundaries are UTC. Rendering them
+ * in the viewer's time zone would show Monday 00:00 UTC as Sunday for anyone
+ * west of Greenwich.
+ *
+ * @param weekIdentifier - Week identifier in "YYYY-Wnn" format
+ */
+export function formatWeekRange(weekIdentifier: string): string {
+  const { startDate, endDate } = getWeekBoundaries(weekIdentifier);
+  const format = new Intl.DateTimeFormat("en-US", {
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  });
+  return `${format.format(startDate)} - ${format.format(endDate)}`;
 }
