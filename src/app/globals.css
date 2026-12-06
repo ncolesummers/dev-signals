@@ -21,6 +21,14 @@
   --input: 0 0% 89.8%;
   --ring: 0 0% 3.9%;
   --radius: 0.5rem;
+
+  /* Chart colours. The two series colours were checked for colour vision
+     deficiency separation and contrast against each surface. */
+  --chart-1: #257de0;
+  --chart-2: #f47230;
+  --chart-grid: hsl(0 0% 91%);
+  --chart-crosshair: hsl(0 0% 60%);
+  --chart-surface: hsl(var(--card));
 }
 
 @theme inline {
@@ -69,6 +77,11 @@
     --border: 0 0% 14.9%;
     --input: 0 0% 14.9%;
     --ring: 0 0% 83.1%;
+
+    --chart-1: #338ced;
+    --chart-2: #e76624;
+    --chart-grid: hsl(0 0% 16%);
+    --chart-crosshair: hsl(0 0% 45%);
   }
 }
 

@@ -416,4 +416,64 @@ describe("MetricCard Component", () => {
       ).not.toBeInTheDocument();
     });
   });
+
+  describe("Missing data", () => {
+    test("shows no status badge when there is no status", () => {
+      render(<MetricCard {...defaultProps} value={null} status={null} />);
+
+      expect(screen.getByText("N/A")).toBeInTheDocument();
+      expect(screen.queryByLabelText(/^Status:/)).not.toBeInTheDocument();
+    });
+  });
+
+  describe("Detail line", () => {
+    test("renders the detail under the value", () => {
+      render(
+        <MetricCard
+          {...defaultProps}
+          detail="p90 2.1d across 42 pull requests"
+        />,
+      );
+
+      expect(
+        screen.getByText("p90 2.1d across 42 pull requests"),
+      ).toBeInTheDocument();
+    });
+
+    test("does not render the detail while loading", () => {
+      render(<MetricCard {...defaultProps} detail="p90 2.1d" isLoading />);
+
+      expect(screen.queryByText("p90 2.1d")).not.toBeInTheDocument();
+    });
+  });
+
+  describe("Trend sentiment", () => {
+    test("says a rise is an improvement when up is good", () => {
+      render(<MetricCard {...defaultProps} trend="up" trendSentiment="good" />);
+
+      const trend = screen.getByLabelText("Trend: up");
+      expect(trend).toHaveTextContent(
+        "Trending up from the week before, an improvement",
+      );
+      expect(trend.className).toContain("text-green-700");
+    });
+
+    test("says a rise is a regression when up is bad", () => {
+      render(<MetricCard {...defaultProps} trend="up" trendSentiment="bad" />);
+
+      const trend = screen.getByLabelText("Trend: up");
+      expect(trend).toHaveTextContent(
+        "Trending up from the week before, a regression",
+      );
+      expect(trend.className).toContain("text-red-700");
+    });
+
+    test("makes no judgement by default", () => {
+      render(<MetricCard {...defaultProps} trend="down" />);
+
+      const trend = screen.getByLabelText("Trend: down");
+      expect(trend).toHaveTextContent(/^Trending down$/);
+      expect(trend.className).toContain("text-muted-foreground");
+    });
+  });
 });

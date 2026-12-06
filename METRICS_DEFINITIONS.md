@@ -93,7 +93,7 @@ These read the `pull_requests` table. Draft pull requests are excluded, and a pu
 
 ## Pipeline metrics
 
-These read the `ci_runs` table and are available as library functions in `src/lib/metrics/flaky-tests.ts`. They have no API route and are not on the dashboard. A run belongs to the week its `started_at` falls in.
+These read the `ci_runs` table. Both are returned by `GET /api/metrics/weekly`, and the flaky pipeline rate has a card on the dashboard. A run belongs to the week its `started_at` falls in.
 
 ### Flaky pipeline rate
 
@@ -114,3 +114,20 @@ These appeared in earlier versions of this document. None of them exists in the 
 - Blocked pull request panel
 - Counter-metric guardrails
 - Weekly batch aggregation and data retention rules. Metrics are calculated on demand from the raw tables, and nothing deletes old rows.
+
+## Status on the dashboard
+
+Each card shows one of three statuses, from the bands in `src/lib/dashboard/status.ts`. "On Target" means the target above is met. A metric with no data in the week has no status.
+
+| Metric | On Target | Needs Attention | Off Target |
+| --- | --- | --- | --- |
+| Deployment frequency | 5 or more | 2 to 4 | under 2 |
+| Lead time for changes, median | under 1 day | under 3 days | 3 days or more |
+| Change failure rate | under 15% | under 25% | 25% or more |
+| Time to recovery, median | under 1 hour | under 4 hours | 4 hours or more |
+| PR cycle time, median | under 4 hours | under 1 day | 1 day or more |
+| PR review wait, median | under 2 hours | under 8 hours | 8 hours or more |
+| Pull requests of size M or smaller | 80% or more | 60% or more | under 60% |
+| Flaky pipeline rate | under 5% | under 10% | 10% or more |
+
+The status uses the median only. The 90th percentile is shown on the card, in the chart and in the table, but it is not compared with its target.

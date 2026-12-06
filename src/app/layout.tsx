@@ -30,7 +30,7 @@ export default function RootLayout({
         className={`${geistSans.variable} ${geistMono.variable} antialiased`}
       >
         {isDemoMode() && (
-          <p className="border-b bg-muted px-4 py-2 text-center text-sm text-muted-foreground">
+          <p className="border-b bg-muted px-4 py-2 text-center text-sm text-foreground">
             Demo mode. All organizations, projects and figures shown are
             synthetic.
           </p>
