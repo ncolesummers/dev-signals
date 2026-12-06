@@ -460,6 +460,75 @@ describe("ingestPullRequests", () => {
     expect(await db.$count(pullRequests)).toBe(2);
   });
 
+  test("keeps stored review times and size when a later enrichment fails", async () => {
+    const reviewedAt = hoursAgo(40);
+    const org = organization([pullRequest(1)], {
+      threads: {
+        1: [
+          createThread({
+            publishedDate: reviewedAt,
+            comments: [createComment({ publishedDate: reviewedAt })],
+          }),
+        ],
+      },
+      changedFiles: { 1: 6 },
+    });
+    await ingest(org).run();
+
+    const result = await ingest({
+      ...org,
+      beforeCall: ({ method }) => {
+        if (method === "getThreads") throw new Error("404 Not Found");
+      },
+    }).run();
+
+    expect(result.enrichmentErrors).toBe(1);
+    expect(result.prsUpdated).toBe(0);
+    const [row] = await db.select().from(pullRequests);
+    expect(row.firstReviewAt).toEqual(reviewedAt);
+    expect(row.changedFiles).toBe(6);
+  });
+
+  test("still records a merge when the enrichment of that run fails", async () => {
+    const reviewedAt = hoursAgo(40);
+    const threads = {
+      1: [
+        createThread({
+          publishedDate: reviewedAt,
+          comments: [createComment({ publishedDate: reviewedAt })],
+        }),
+      ],
+    };
+    await ingest(organization([pullRequest(1)], { threads })).run();
+
+    const mergedAt = hoursAgo(2);
+    const result = await ingest(
+      organization(
+        [
+          pullRequest(1, {
+            status: PullRequestStatus.Completed,
+            closedDate: mergedAt,
+          }),
+        ],
+        {
+          threads,
+          beforeCall: ({ method }) => {
+            if (method === "getPullRequestIterations") {
+              throw new Error("503 Service Unavailable");
+            }
+          },
+        },
+      ),
+    ).run();
+
+    expect(result.prsUpdated).toBe(1);
+    const [row] = await db.select().from(pullRequests);
+    expect(row.state).toBe("merged");
+    expect(row.mergedAt).toEqual(mergedAt);
+    expect(row.firstReviewAt).toEqual(reviewedAt);
+    expect(row.changedFiles).toBe(3);
+  });
+
   test("retries a listing that fails with a server error", async () => {
     let failures = 2;
     const { run, callsTo } = ingest(

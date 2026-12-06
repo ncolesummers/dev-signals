@@ -115,11 +115,16 @@ async function fetchPullRequestsForProject(
 
 /**
  * Inserts a pull request, or updates it when the source has changed or
- * review timestamps or size have become available. Re-running ingestion over the
- * same data writes nothing.
+ * review timestamps or size have become available. Re-running ingestion over
+ * the same data writes nothing.
+ *
+ * @param enriched - Whether this run fetched the review timestamps and size.
+ *   When it could not, the stored values are kept: a failed call must not
+ *   erase what an earlier run learned.
  */
 async function upsertPullRequest(
   prData: TransformedPullRequest,
+  enriched: boolean,
 ): Promise<"inserted" | "updated" | "skipped"> {
   const identity = and(
     eq(pullRequests.prNumber, prData.prNumber),
@@ -139,12 +144,22 @@ async function upsertPullRequest(
   }
 
   const hasNewData =
-    (prData.firstReviewAt !== null && existing.firstReviewAt === null) ||
-    (prData.approvedAt !== null && existing.approvedAt === null) ||
-    prData.changedFiles !== existing.changedFiles;
+    enriched &&
+    ((prData.firstReviewAt !== null && existing.firstReviewAt === null) ||
+      (prData.approvedAt !== null && existing.approvedAt === null) ||
+      prData.changedFiles !== existing.changedFiles);
 
   if (prData.updatedAt > existing.updatedAt || hasNewData) {
-    await db.update(pullRequests).set(prData).where(identity);
+    const {
+      firstReviewAt: _firstReviewAt,
+      approvedAt: _approvedAt,
+      changedFiles: _changedFiles,
+      ...fromListing
+    } = prData;
+    await db
+      .update(pullRequests)
+      .set(enriched ? prData : fromListing)
+      .where(identity);
     return "updated";
   }
 
@@ -226,8 +241,10 @@ async function ingestProjectPRs(
         continue;
       }
 
+      let enriched = false;
       try {
         const extra = await enrichPullRequest(context, pr, projectName);
+        enriched = true;
         prData.firstReviewAt = extra.firstReviewAt;
         prData.approvedAt = extra.approvedAt;
         prData.changedFiles = extra.changedFiles;
@@ -243,7 +260,7 @@ async function ingestProjectPRs(
         result.enrichmentErrors++;
       }
 
-      const action = await upsertPullRequest(prData);
+      const action = await upsertPullRequest(prData, enriched);
       if (action === "inserted") result.prsIngested++;
       if (action === "updated") result.prsUpdated++;
     } catch (error) {

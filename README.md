@@ -37,7 +37,7 @@ How the demo stays honest:
 - The generator in `src/lib/demo` produces objects shaped like Azure DevOps API responses, and the seeder runs them through the same transformers and flaky run detection as real ingestion. Deployments are not seeded: they are derived from the generated deploy pipeline runs by the same job that runs after real ingestion. The demo cannot show a value that real ingestion could not produce, so the gaps in the status table above are visible in the demo too.
 - Demo mode takes precedence over `DATABASE_URL`. A demo process never opens a connection to a real database.
 - The ingestion and deployment endpoints keep their authentication in demo mode. No secrets get default values.
-- Each day of history is generated from its own seed, so the data is the same on every run and always reaches the present. Set `DEMO_NOW` to an ISO 8601 timestamp to pin it.
+- The data always reaches the present. Each day of history is generated from its own seed, so two runs on the same day show the same data. From one day to the next the same pull requests are opened on the same days, but durations and failure rates shift a little, because each team's pace is modelled relative to today. Set `DEMO_NOW` to an ISO 8601 timestamp to pin it.
 
 ## Run it against Azure DevOps
 
