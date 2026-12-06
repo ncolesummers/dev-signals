@@ -60,60 +60,58 @@ const AzureDevOpsEnvSchema = z.object({
 // Rate Limiter (Token Bucket Pattern)
 // ============================================================================
 
+/** Time source for the rate limiter. Tests replace it. */
+export interface Clock {
+  now: () => number;
+  sleep: (ms: number) => Promise<void>;
+}
+
 /**
- * Token bucket rate limiter for Azure DevOps API
+ * Token bucket rate limiter.
  *
- * Limits requests to a specified rate per minute to avoid hitting API rate limits.
+ * Holds up to a minute's worth of requests and refills continuously. A
+ * caller that finds the bucket empty waits for the next token.
  */
-class RateLimiter {
-  private tokens: number;
+export class RateLimiter {
   readonly maxTokens: number;
+  private tokens: number;
   private readonly refillRate: number; // tokens per millisecond
   private lastRefill: number;
 
-  /**
-   * @param requestsPerMinute - Maximum number of requests allowed per minute
-   */
-  constructor(requestsPerMinute: number) {
+  constructor(
+    requestsPerMinute: number,
+    private readonly clock: Clock = { now: Date.now, sleep },
+  ) {
     this.maxTokens = requestsPerMinute;
     this.tokens = requestsPerMinute;
-    this.refillRate = requestsPerMinute / 60000; // Convert to per millisecond
-    this.lastRefill = Date.now();
+    this.refillRate = requestsPerMinute / 60000;
+    this.lastRefill = this.clock.now();
   }
 
-  /**
-   * Refill tokens based on elapsed time since last refill
-   */
   private refill(): void {
-    const now = Date.now();
+    const now = this.clock.now();
     const elapsed = now - this.lastRefill;
-    const tokensToAdd = elapsed * this.refillRate;
-
-    this.tokens = Math.min(this.maxTokens, this.tokens + tokensToAdd);
+    this.tokens = Math.min(
+      this.maxTokens,
+      this.tokens + elapsed * this.refillRate,
+    );
     this.lastRefill = now;
   }
 
-  /**
-   * Wait until a token is available, then consume it
-   */
+  /** Takes one token, waiting for it if the bucket is empty */
   async acquire(): Promise<void> {
     this.refill();
 
-    if (this.tokens >= 1) {
-      this.tokens -= 1;
-      return;
+    if (this.tokens < 1) {
+      const waitMs = Math.ceil((1 - this.tokens) / this.refillRate);
+      await this.clock.sleep(waitMs);
+      this.refill();
     }
 
-    // Calculate wait time for next token
-    const tokensNeeded = 1 - this.tokens;
-    const waitTime = Math.ceil(tokensNeeded / this.refillRate);
-
-    await sleep(waitTime);
     this.tokens -= 1;
   }
 }
 
-// Singleton rate limiter instance (initialized lazily)
 let rateLimiter: RateLimiter | null = null;
 
 /**

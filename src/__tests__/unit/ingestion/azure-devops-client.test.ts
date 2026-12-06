@@ -7,6 +7,7 @@ import {
   describeError,
   discoverProjects,
   getAzureDevOpsConfig,
+  RateLimiter,
   withRetry,
   withTimeout,
 } from "@/lib/ingestion/azure-devops-client";
@@ -240,27 +241,63 @@ describe("withTimeout", () => {
   });
 });
 
-describe("rate limiting", () => {
-  test("makes a caller wait once a minute's budget is spent", async () => {
-    // 1000 per minute is one token every 60ms once the bucket is empty.
-    // The limit is unique to this test, so it gets a fresh, full bucket.
-    const config: AzureDevOpsConfig = {
-      pat: "unit-test-token",
-      org: "unit-test-org",
-      excludeProjects: [],
-      requestTimeout: 1000,
-      maxRetries: 0,
-      rateLimitPerMinute: 999,
-      deployment: DEFAULT_DEPLOYMENT_RULE,
+describe("RateLimiter", () => {
+  // A clock the test controls: sleeping advances it, and nothing really waits
+  function fakeClock() {
+    const clock = {
+      time: 0,
+      sleeps: [] as number[],
+      now: () => clock.time,
+      sleep: async (ms: number) => {
+        clock.sleeps.push(ms);
+        clock.time += ms;
+      },
     };
-    for (let i = 0; i < 999; i++) {
-      await withRetry(async () => i, config);
-    }
+    return clock;
+  }
 
-    const before = performance.now();
-    await withRetry(async () => "late", config);
+  test("lets a full minute's budget through without waiting", async () => {
+    const clock = fakeClock();
+    const limiter = new RateLimiter(60, clock);
 
-    expect(performance.now() - before).toBeGreaterThanOrEqual(40);
+    for (let i = 0; i < 60; i++) await limiter.acquire();
+
+    expect(clock.sleeps).toEqual([]);
+  });
+
+  test("makes the next caller wait for one token once the budget is spent", async () => {
+    const clock = fakeClock();
+    const limiter = new RateLimiter(60, clock);
+    for (let i = 0; i < 60; i++) await limiter.acquire();
+
+    await limiter.acquire();
+
+    // 60 per minute is one token per second
+    expect(clock.sleeps).toEqual([1000]);
+  });
+
+  test("refills as time passes, up to a minute's budget", async () => {
+    const clock = fakeClock();
+    const limiter = new RateLimiter(60, clock);
+    for (let i = 0; i < 60; i++) await limiter.acquire();
+
+    clock.time += 10 * 60 * 1000; // idle for ten minutes
+    for (let i = 0; i < 60; i++) await limiter.acquire();
+    expect(clock.sleeps).toEqual([]);
+
+    await limiter.acquire();
+    expect(clock.sleeps).toEqual([1000]);
+  });
+
+  test("waits only for the part of a token that is still missing", async () => {
+    const clock = fakeClock();
+    const limiter = new RateLimiter(60, clock);
+    for (let i = 0; i < 60; i++) await limiter.acquire();
+
+    clock.time += 400; // 0.4 of a token has refilled
+    await limiter.acquire();
+
+    expect(clock.sleeps).toEqual([600]);
   });
 });
 
