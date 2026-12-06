@@ -3,17 +3,19 @@
  *
  * Generated Azure DevOps objects go through the real transformers, and flaky
  * runs are found by the real detection job rather than being flagged by the
- * generator. Columns that real ingestion cannot fill stay empty here too.
+ * generator. Deployments are derived from pipeline runs by the same job that
+ * runs after real ingestion. Columns that real ingestion cannot fill stay
+ * empty here too.
  */
 
 import { sql } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { isDemoMode } from "@/lib/db/environment";
-import { ciRuns, deployments, pullRequests } from "@/lib/db/schema";
+import { ciRuns, pullRequests } from "@/lib/db/schema";
 import {
-  generateDeploymentId,
-  toDeploymentRecord,
-} from "@/lib/deployments/record";
+  DEFAULT_DEPLOYMENT_RULE,
+  deriveDeployments,
+} from "@/lib/ingestion/deployments";
 import { detectFlakyRuns } from "@/lib/ingestion/flaky-detection";
 import { transformCIRun } from "@/lib/ingestion/transformers/transform-ci-run";
 import {
@@ -88,22 +90,15 @@ export async function loadDataset(
   }
   const flakyRuns = await detectFlakyRuns(now);
 
-  const deploymentRows = dataset.deployments.map((event, index) =>
-    toDeploymentRecord(
-      event,
-      // The index keeps IDs unique when two events share a millisecond
-      `${generateDeploymentId(event.commitSha, new Date(event.deployedAt))}_${index}`,
-    ),
-  );
-  for (const batch of batches(deploymentRows)) {
-    await db.insert(deployments).values(batch);
-  }
+  // Deployments are not seeded directly. They are derived from the deploy
+  // pipeline runs above, exactly as they are after real ingestion.
+  const derived = await deriveDeployments(DEFAULT_DEPLOYMENT_RULE);
 
   return {
     pullRequests: prRows.length,
     ciRuns: runRows.length,
     flakyRuns,
-    deployments: deploymentRows.length,
+    deployments: derived.deployments,
   };
 }
 

@@ -5,6 +5,7 @@
  */
 
 import type { WebApi } from "azure-devops-node-api";
+import type { DeploymentDerivationResult, DeploymentRule } from "./deployments";
 
 // ============================================================================
 // Configuration Types
@@ -26,6 +27,8 @@ export interface AzureDevOpsConfig {
   maxRetries: number;
   /** Rate limit threshold in requests per minute (default: 200) */
   rateLimitPerMinute: number;
+  /** Which pipeline runs count as production deployments */
+  deployment: DeploymentRule;
 }
 
 /**
@@ -70,6 +73,11 @@ export interface BaseIngestionResult {
   projectsProcessed: number;
   /** List of errors encountered */
   errors: IngestionError[];
+  /**
+   * Deployments derived from stored pipeline runs after this run. Absent
+   * when ingestion could not start.
+   */
+  deployments?: DeploymentDerivationResult;
 }
 
 /**

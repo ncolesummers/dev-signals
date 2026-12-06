@@ -10,6 +10,7 @@ import {
   withRetry,
   withTimeout,
 } from "@/lib/ingestion/azure-devops-client";
+import { DEFAULT_DEPLOYMENT_RULE } from "@/lib/ingestion/deployments";
 import type { AzureDevOpsConfig } from "@/lib/ingestion/types";
 
 const ENV_KEYS = [
@@ -48,6 +49,7 @@ describe("getAzureDevOpsConfig", () => {
       requestTimeout: 30000,
       maxRetries: 3,
       rateLimitPerMinute: 200,
+      deployment: DEFAULT_DEPLOYMENT_RULE,
     });
   });
 
@@ -68,6 +70,7 @@ describe("getAzureDevOpsConfig", () => {
       requestTimeout: 5000,
       maxRetries: 0,
       rateLimitPerMinute: 60,
+      deployment: DEFAULT_DEPLOYMENT_RULE,
     });
   });
 
@@ -127,6 +130,7 @@ describe("withRetry", () => {
     requestTimeout: 1000,
     maxRetries: 2,
     rateLimitPerMinute: 200,
+    deployment: DEFAULT_DEPLOYMENT_RULE,
   };
 
   test("returns the result when the first attempt succeeds", async () => {
@@ -225,6 +229,7 @@ describe("rate limiting", () => {
       requestTimeout: 1000,
       maxRetries: 0,
       rateLimitPerMinute: 999,
+      deployment: DEFAULT_DEPLOYMENT_RULE,
     };
     for (let i = 0; i < 999; i++) {
       await withRetry(async () => i, config);
@@ -290,6 +295,7 @@ describe("createIngestionContext", () => {
       requestTimeout: 1000,
       maxRetries: 0,
       rateLimitPerMinute: 200,
+      deployment: DEFAULT_DEPLOYMENT_RULE,
     };
 
     const context = await createIngestionContext({
@@ -319,6 +325,7 @@ describe("callApi", () => {
       requestTimeout: 20,
       maxRetries: 1,
       rateLimitPerMinute: 200,
+      deployment: DEFAULT_DEPLOYMENT_RULE,
     },
   };
 

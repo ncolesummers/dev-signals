@@ -24,6 +24,7 @@ import {
   discoverProjects,
   inBatches,
 } from "./azure-devops-client";
+import { deriveDeployments } from "./deployments";
 import {
   enrichPRReviewTimestamps,
   type TransformedPullRequest,
@@ -265,6 +266,9 @@ export async function ingestPullRequests(
         result.errors.push({ project: projectResult.projectName, ...error });
       }
     });
+
+    // Newly merged pull requests may belong to deployments already stored
+    result.deployments = await deriveDeployments(context.config.deployment);
   } catch (error) {
     result.errors.push({
       message: "Pull request ingestion could not start",

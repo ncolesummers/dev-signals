@@ -23,6 +23,7 @@ import {
   inBatches,
   withTimeout,
 } from "./azure-devops-client";
+import { deriveDeployments } from "./deployments";
 import { detectFlakyRuns } from "./flaky-detection";
 import {
   type TransformedCIRun,
@@ -245,6 +246,7 @@ export async function ingestCIRuns(
     });
 
     result.flakyRunsDetected = await detectFlakyRuns(context.now);
+    result.deployments = await deriveDeployments(context.config.deployment);
   } catch (error) {
     result.errors.push({
       message: "Pipeline run ingestion could not start",

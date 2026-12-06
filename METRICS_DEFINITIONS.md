@@ -13,6 +13,26 @@ This document defines each metric the code calculates, with the exact rule used.
 
 These read the `deployments` table. Only rows with `environment = 'production'` are considered, and a row belongs to the week its `started_at` falls in.
 
+### What a deployment is
+
+Azure DevOps has no single record for "a production deployment" that covers every way a team ships, so DevSignals uses a rule. A production deployment is a completed run of a pipeline that:
+
+- has a name matching `AZURE_DEVOPS_DEPLOY_PIPELINES` (default `*deploy*,*release*`, case-insensitive, `*` is a wildcard),
+- ran on a branch matching `AZURE_DEVOPS_DEPLOY_BRANCHES` (default `main,master`), and
+- was not a pull request validation run.
+
+A run that succeeded is a successful deployment. A run that failed or partially succeeded is a failed deployment. Cancelled and in-progress runs are not deployments.
+
+After each ingestion, a job rebuilds these rows from the stored pipeline runs. They are identified by a `deployment_id` starting with `azure-pipelines:`.
+
+Deployments can also be recorded through `POST /api/deployments`, for teams that do not deploy with Azure Pipelines. Those rows count toward deployment frequency and change failure rate. They are never linked to pull requests or given a recovery time, so they contribute nothing to lead time or time to recovery. Using both sources for the same repository counts its deployments twice.
+
+**Limitations of the rule:**
+
+- The environment is inferred from the pipeline name and branch. A pipeline that deploys to several environments in one run counts as one production deployment.
+- A multi-stage pipeline that builds and deploys in one run counts once, and a failure in its build stage counts as a failed deployment.
+- Classic release pipelines (the Releases hub) are not read. Only pipeline runs are.
+
 ### Deployment frequency
 
 - **Definition:** number of production deployments with `status = 'success'` in the week.
@@ -20,21 +40,23 @@ These read the `deployments` table. Only rows with `environment = 'production'` 
 
 ### Lead time for changes
 
-- **Definition:** p50 and p90 of `deployment.completed_at - pull_request.created_at`, taken over every pull request listed in a successful production deployment's `related_prs`.
+- **Definition:** p50 and p90 of `deployment.completed_at - pull_request.created_at`, taken over every pull request linked to a successful production deployment in the week.
 - **Target:** median under 1 day, p90 under 3 days.
-- **Limitation:** nothing populates `related_prs` yet, so this returns no value for real data.
+- **How pull requests are linked:** a successful deployment is linked to the pull requests merged into its repository, on a deploy branch, after the previous successful deployment of that repository started and no later than this one started. Changes that went out in a failed deployment therefore count toward the next successful one.
+- **Limitations:** linking is by time and repository, not by commit ancestry, so a pull request merged seconds before a deployment that did not include it is still attributed to that deployment. The first deployment of a repository in the stored history has no earlier deployment to bound it and is linked to nothing. Measuring from pull request creation, not first commit, understates lead time for work that sat on a branch before a pull request was opened.
 
 ### Change failure rate
 
 - **Definition:** production deployments where `is_failed` or `is_rollback` is true, divided by all production deployments in the week.
 - **Target:** under 15%.
-- **Limitation:** `is_rollback` is never set by any code path. Only deployments recorded with `status: "failure"` count as failures.
+- **Limitations:** a failed deployment means the deploy pipeline run failed. An incident caused by a deployment whose pipeline succeeded is not detected. `is_rollback` is never set by any code path.
 
 ### Time to recovery
 
-- **Definition:** p50 and p90 of `recovered_at - completed_at` over failed production deployments that have both timestamps.
+- **Definition:** p50 and p90 of `recovered_at - completed_at` over failed production deployments in the week that have been recovered.
 - **Target:** median under 1 hour.
-- **Limitation:** nothing writes `recovered_at` yet, so this returns no value.
+- **How recovery is found:** a failed deployment is recovered when the next successful deployment of the same repository completes. Consecutive failures all recover at that same deployment.
+- **Limitation:** this measures how fast a failed deployment was followed by a good one, which is not the same as time to restore service after an incident.
 
 ## Pull request metrics
 

@@ -10,10 +10,10 @@ The project is partway through a refresh. This table describes the code as it st
 
 | Metric | Calculation and API | On the dashboard | Where the data comes from today |
 | --- | --- | --- | --- |
-| Deployment frequency | Yes | Yes | Deployments recorded through `POST /api/deployments`. Deployments are not yet ingested from Azure DevOps. |
-| Lead time for changes | Yes | Yes | Needs deployments linked to pull requests. Nothing writes that link yet, so real data shows no value. |
-| Change failure rate | Yes | Yes | Counts deployments recorded with `status: "failure"`. Rollbacks are never recorded. |
-| Time to recovery | Yes | Yes | Needs a recovery timestamp that nothing writes yet, so it shows no value. |
+| Deployment frequency | Yes | Yes | Runs of your deploy pipelines in Azure Pipelines. Which pipelines and branches count as production is configurable. |
+| Lead time for changes | Yes | Yes | Each successful deployment is linked to the pull requests merged into its repository since the previous one. |
+| Change failure rate | Yes | Yes | Deploy pipeline runs that failed or only partially succeeded. Rollbacks are not identified separately. |
+| Time to recovery | Yes | Yes | From a failed deployment to the next successful deployment of the same repository. |
 | PR cycle time (p50, p90) | Yes | No | Azure DevOps pull requests. |
 | PR review wait (p50, p90) | Yes | No | Azure DevOps pull request threads. |
 | PR size distribution | Yes | No | Ingestion does not fetch line counts yet, so every pull request lands in the smallest bucket. |
@@ -34,10 +34,10 @@ You need [Bun](https://bun.sh), ideally the version in `.bun-version`.
 
 How the demo stays honest:
 
-- The generator in `src/lib/demo` produces objects shaped like Azure DevOps API responses, and the seeder runs them through the same transformers and flaky run detection as real ingestion. The demo cannot show a value that real ingestion could not produce, so the gaps in the status table above are visible in the demo too.
+- The generator in `src/lib/demo` produces objects shaped like Azure DevOps API responses, and the seeder runs them through the same transformers and flaky run detection as real ingestion. Deployments are not seeded: they are derived from the generated deploy pipeline runs by the same job that runs after real ingestion. The demo cannot show a value that real ingestion could not produce, so the gaps in the status table above are visible in the demo too.
 - Demo mode takes precedence over `DATABASE_URL`. A demo process never opens a connection to a real database.
 - The ingestion and deployment endpoints keep their authentication in demo mode. No secrets get default values.
-- Data is deterministic for a given day and always runs up to the present. Set `DEMO_NOW` to an ISO 8601 timestamp to pin it.
+- Each day of history is generated from its own seed, so the data is the same on every run and always reaches the present. Set `DEMO_NOW` to an ISO 8601 timestamp to pin it.
 
 ## Run it against Azure DevOps
 
@@ -59,9 +59,15 @@ curl -H "Authorization: Bearer $CRON_SECRET" http://localhost:3000/api/ingest/pu
 curl -H "Authorization: Bearer $CRON_SECRET" http://localhost:3000/api/ingest/ci-runs
 ```
 
+By default, a production deployment is a completed run of a pipeline whose name contains "deploy" or "release", on `main` or `master`. Set `AZURE_DEVOPS_DEPLOY_PIPELINES` and `AZURE_DEVOPS_DEPLOY_BRANCHES` to match how your pipelines are named. If your deployments do not run in Azure Pipelines, record them with `POST /api/deployments` instead; that path counts deployments and failures but does not link pull requests, so it gives no lead time.
+
 ## How it works
 
-**Ingestion.** `src/lib/ingestion` discovers every project in the organization, then pages through pull requests and pipeline builds from the last 90 days using `azure-devops-node-api`. Pure transformer functions map the API responses to table rows. Pull requests get a second pass that reads review threads to find the first review by someone other than the author, and the approval time. After builds are stored, one SQL statement marks runs as flaky when the same pipeline both passed and failed on the same commit within 24 hours. Every API call is rate limited, timed out and retried on transient failures, and a project, repository or record that fails is reported without stopping the rest. Writes are upserts, so ingestion can be re-run safely. On Vercel, `vercel.json` schedules pull request ingestion daily and build ingestion weekly. Both endpoints require a bearer secret.
+**Ingestion.** `src/lib/ingestion` discovers every project in the organization, then pages through pull requests and pipeline builds from the last 90 days using `azure-devops-node-api`. Pure transformer functions map the API responses to table rows. Pull requests get a second pass that reads review threads to find the first review by someone other than the author, and the approval time. After builds are stored, one SQL statement marks runs as flaky when the same pipeline both passed and failed on the same commit within 24 hours. Every API call is rate limited, timed out and retried on transient failures, and a project, repository or record that fails is reported without stopping the rest. Writes are upserts, so ingestion can be re-run safely.
+
+After either ingestion, `src/lib/ingestion/deployments.ts` derives production deployments from the stored runs of the configured deploy pipelines. It links each successful deployment to the pull requests merged into its repository since the previous successful one, and stamps each failed deployment with the completion time of the next success. That is four SQL statements, and the result is a pure function of the stored runs and the rule, so it is safe to repeat and it corrects itself when the rule changes.
+
+On Vercel, `vercel.json` schedules both ingestions daily. Both endpoints require a bearer secret.
 
 **Storage.** Three Postgres tables defined with Drizzle ORM in `src/lib/db/schema.ts`: `pull_requests`, `ci_runs` and `deployments`. Migrations are generated by `drizzle-kit` and committed under `drizzle/migrations`. `src/lib/db/client.ts` exports one `db` handle that is backed by the database in `DATABASE_URL`, or by in-process PGlite for tests and demo mode.
 

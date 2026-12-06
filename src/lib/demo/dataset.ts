@@ -21,7 +21,6 @@ import type {
   GitPullRequestCommentThread,
   IdentityRefWithVote,
 } from "azure-devops-node-api/interfaces/GitInterfaces";
-import type { DeploymentEvent } from "@/lib/deployments/record";
 
 export const DEMO_ORG = "demo-org";
 
@@ -40,6 +39,12 @@ const BUILD_COMPLETED = 2;
 const RESULT_SUCCEEDED = 2;
 const RESULT_FAILED = 8;
 const VOTE_APPROVED = 10;
+const COMMENT_SYSTEM = 3;
+
+// Ids are derived from the calendar day, so they do not depend on `now`
+const ID_EPOCH = Date.UTC(2024, 0, 1);
+const PR_IDS_PER_SLOT = 12;
+const BUILD_IDS_PER_SLOT = 200;
 
 export interface DemoProjectProfile {
   name: string;
@@ -58,6 +63,8 @@ export interface DemoProjectProfile {
   deploysPerWeek: number;
   /** Share of production deployments that fail. */
   deployFailureRate: number;
+  /** Median hours from a failed deployment to the one that fixes it. */
+  recoveryMedianHours: number;
 }
 
 /**
@@ -75,6 +82,7 @@ export const DEMO_PROJECTS: DemoProjectProfile[] = [
     flakyRate: 0.03,
     deploysPerWeek: 7,
     deployFailureRate: 0.06,
+    recoveryMedianHours: 0.5,
   },
   {
     name: "payments",
@@ -86,6 +94,7 @@ export const DEMO_PROJECTS: DemoProjectProfile[] = [
     flakyRate: 0.05,
     deploysPerWeek: 4,
     deployFailureRate: 0.12,
+    recoveryMedianHours: 1.5,
   },
   {
     name: "data-platform",
@@ -97,6 +106,7 @@ export const DEMO_PROJECTS: DemoProjectProfile[] = [
     flakyRate: 0.08,
     deploysPerWeek: 2,
     deployFailureRate: 0.18,
+    recoveryMedianHours: 4,
   },
 ];
 
@@ -153,14 +163,18 @@ export interface DemoBuild {
 export interface DemoDataset {
   org: string;
   pullRequests: DemoPullRequest[];
+  /** Includes runs of each repository's deploy pipeline */
   builds: DemoBuild[];
-  deployments: DeploymentEvent[];
 }
 
 export interface DemoDatasetOptions {
   /** The moment the demo is "running at". Nothing is generated after it. */
   now: Date;
-  /** Seed for the random generator. Same seed and day, same data. */
+  /**
+   * Seed for the random generator. Each day of each project is generated
+   * from its own seed, so a given day's events are the same whenever the
+   * demo runs. `now` only decides what has happened yet.
+   */
   seed?: number;
 }
 
@@ -219,10 +233,10 @@ export function generateDemoDataset({
   const today = startOfUtcDay(now);
   const pullRequests: DemoPullRequest[] = [];
   const builds: DemoBuild[] = [];
-  const deployments: DeploymentEvent[] = [];
 
-  let nextPrId = 1000;
-  let nextBuildId = 50000;
+  // Reassigned at the start of every project day
+  let nextPrId = 0;
+  let nextBuildId = 0;
 
   const addBuild = (
     project: DemoProjectProfile,
@@ -236,10 +250,11 @@ export function generateDemoDataset({
     const finishedAt = new Date(
       startedAt.getTime() + faker.number.int({ min: 4, max: 18 }) * 60 * 1000,
     );
-    // A run that has started but would finish after `now` is still running
+    const id = nextBuildId++;
+    // Nothing is recorded for a run that has not started. One that has
+    // started but would finish after `now` is still running.
     if (startedAt > now) return finishedAt;
     const finished = finishedAt <= now;
-    const id = nextBuildId++;
     builds.push({
       projectName: project.name,
       build: {
@@ -247,6 +262,7 @@ export function generateDemoDataset({
         buildNumber: `${startedAt.toISOString().slice(0, 10).replaceAll("-", "")}.${id % 100}`,
         definition: { name: pipeline },
         repository: { name: repo },
+        queueTime: startedAt,
         sourceBranch: branch,
         sourceVersion: commitSha,
         status: finished ? BUILD_COMPLETED : BUILD_IN_PROGRESS,
@@ -327,7 +343,16 @@ export function generateDemoDataset({
     const weeksAgo = Math.floor(daysAgo / 7);
     const slowdown = slowdownFactor(weeksAgo);
 
-    for (const project of DEMO_PROJECTS) {
+    const dayNumber = Math.round((day.getTime() - ID_EPOCH) / DAY);
+
+    for (const [projectIndex, project] of DEMO_PROJECTS.entries()) {
+      // Every random draw below happens whatever `now` is. Only whether a
+      // record is kept depends on `now`, so the day comes out the same.
+      const slot = dayNumber * DEMO_PROJECTS.length + projectIndex;
+      faker.seed(seed + slot);
+      nextPrId = 1000 + slot * PR_IDS_PER_SLOT;
+      nextBuildId = 50000 + slot * BUILD_IDS_PER_SLOT;
+
       // Pull requests opened this day
       const opened = countAround(project.prsPerWeek / 5);
       for (let i = 0; i < opened; i++) {
@@ -335,8 +360,6 @@ export function generateDemoDataset({
           day.getTime() +
             faker.number.int({ min: 8 * 60, max: 17 * 60 + 30 }) * 60 * 1000,
         );
-        if (createdAt > now) continue;
-
         const repo = faker.helpers.arrayElement(project.repos);
         const author = faker.helpers.arrayElement(ENGINEERS);
         const reviewer = faker.helpers.arrayElement(
@@ -356,9 +379,14 @@ export function generateDemoDataset({
           cycleHours * 0.9,
         );
         const reviewed = !isDraft && chance(0.88);
+        // The approving vote comes some way between the review and the close
+        const approvalHours =
+          reviewHours +
+          (cycleHours - reviewHours) * faker.number.float({ min: 0.1, max: 1 });
 
         const closedAt = new Date(createdAt.getTime() + cycleHours * HOUR);
         const reviewAt = new Date(createdAt.getTime() + reviewHours * HOUR);
+        const approvedAt = new Date(createdAt.getTime() + approvalHours * HOUR);
         const isClosed = !isDraft && closedAt <= now;
         const hasReview = reviewed && reviewAt <= now;
 
@@ -380,28 +408,42 @@ export function generateDemoDataset({
           labels: [],
         };
 
-        const threads: GitPullRequestCommentThread[] = hasReview
-          ? [
-              {
-                id: prId * 10,
-                publishedDate: reviewAt,
-                isDeleted: false,
-                comments: [{ id: 1, author: reviewer }],
-              },
-            ]
-          : [];
-
         const approved = hasReview && isClosed && !abandoned;
+        const threads: GitPullRequestCommentThread[] = [];
+        if (hasReview) {
+          threads.push({
+            id: prId * 10,
+            publishedDate: reviewAt,
+            isDeleted: false,
+            comments: [{ id: 1, author: reviewer, publishedDate: reviewAt }],
+          });
+        }
+        if (approved) {
+          // Azure DevOps records a vote as a system thread
+          threads.push({
+            id: prId * 10 + 1,
+            publishedDate: approvedAt,
+            isDeleted: false,
+            comments: [{ id: 1, commentType: COMMENT_SYSTEM }],
+            properties: {
+              CodeReviewThreadType: { $value: "VoteUpdate" },
+              CodeReviewVoteResult: { $value: String(VOTE_APPROVED) },
+            },
+          });
+        }
+
         const reviewers: IdentityRefWithVote[] = hasReview
           ? [{ ...reviewer, vote: approved ? VOTE_APPROVED : 0 }]
           : [];
 
-        pullRequests.push({
-          projectName: project.name,
-          pr,
-          threads,
-          reviewers,
-        });
+        if (createdAt <= now) {
+          pullRequests.push({
+            projectName: project.name,
+            pr,
+            threads,
+            reviewers,
+          });
+        }
 
         // Pipeline runs for the pull request's pushes
         const pushes = faker.number.int({ min: 1, max: 3 });
@@ -420,7 +462,7 @@ export function generateDemoDataset({
         }
 
         // The run on main after the merge
-        if (isClosed && !abandoned) {
+        if (!isDraft && !abandoned) {
           addValidationRuns(
             project,
             repo,
@@ -432,30 +474,45 @@ export function generateDemoDataset({
         }
       }
 
-      // Production deployments recorded this day
+      // Production deployments: runs of a repository's deploy pipeline on
+      // main. A failed one is followed by a deployment that fixes it.
       const deployed = countAround(project.deploysPerWeek / 5);
       for (let i = 0; i < deployed; i++) {
-        const deployedAt = new Date(
+        const repo = faker.helpers.arrayElement(project.repos);
+        const startedAt = new Date(
           day.getTime() +
             faker.number.int({ min: 9 * 60, max: 18 * 60 }) * 60 * 1000,
         );
-        if (deployedAt > now) continue;
         const pressure = weeksAgo === 5 ? 2 : 1;
-        deployments.push({
-          environment: "production",
-          commitSha: faker.git.commitSha(),
-          deployedAt: deployedAt.toISOString(),
-          projectName: project.name,
-          orgName: DEMO_ORG,
-          repoName: faker.helpers.arrayElement(project.repos),
-          status: chance(project.deployFailureRate * pressure)
-            ? "failure"
-            : "success",
-          deployedBy: "release-pipeline",
-        });
+        const failed = chance(project.deployFailureRate * pressure);
+        const recoveryHours = durationHours(
+          project.recoveryMedianHours * slowdown,
+          0.8,
+        );
+
+        const finishedAt = addBuild(
+          project,
+          repo,
+          `${repo}-deploy`,
+          "refs/heads/main",
+          faker.git.commitSha(),
+          startedAt,
+          failed ? "failure" : "success",
+        );
+        if (failed) {
+          addBuild(
+            project,
+            repo,
+            `${repo}-deploy`,
+            "refs/heads/main",
+            faker.git.commitSha(),
+            new Date(finishedAt.getTime() + recoveryHours * HOUR),
+            "success",
+          );
+        }
       }
     }
   }
 
-  return { org: DEMO_ORG, pullRequests, builds, deployments };
+  return { org: DEMO_ORG, pullRequests, builds };
 }

@@ -137,7 +137,7 @@ If MCP endpoint is not available:
 - `flaky-detection.ts`: one SQL statement that marks flaky runs after builds are stored.
 - `types.ts`: shared result and config types.
 
-Nothing ingests deployments from Azure DevOps. Rows in `deployments` come only from `POST /api/deployments`.
+- `deployments.ts`: runs after either ingestion and in demo mode. Derives production deployments from stored pipeline runs that match the configured deploy pipelines and branches, links merged pull requests to them, and records recoveries. It owns rows whose `deployment_id` starts with `azure-pipelines:` and never touches rows recorded through `POST /api/deployments`.
 
 Configuration:
 
@@ -145,6 +145,8 @@ Configuration:
 AZURE_DEVOPS_PAT="your_pat_here"                    # Required
 AZURE_DEVOPS_ORG="your_org_name"                    # Required
 AZURE_DEVOPS_EXCLUDE_PROJECTS="project1,project2"   # Optional
+AZURE_DEVOPS_DEPLOY_PIPELINES="*deploy*,*release*"  # Optional, which pipelines deploy to production
+AZURE_DEVOPS_DEPLOY_BRANCHES="main,master"          # Optional
 AZURE_DEVOPS_REQUEST_TIMEOUT="30000"                # Optional (ms)
 AZURE_DEVOPS_MAX_RETRIES="3"                        # Optional
 AZURE_DEVOPS_RATE_LIMIT_PER_MIN="200"               # Optional
@@ -170,12 +172,12 @@ Both PGlite modes build their schema by applying the files in `drizzle/migration
 
 ### Demo mode
 
-`src/lib/demo/dataset.ts` generates synthetic Azure DevOps API objects (pull requests, threads, reviewers, builds) and deployment events. `seed.ts` loads them through the real transformers and runs the real flaky detection job. Rules:
+`src/lib/demo/dataset.ts` generates synthetic Azure DevOps API objects (pull requests, threads, reviewers, builds, including deploy pipeline runs). `seed.ts` loads them through the real transformers, then runs the real flaky detection and deployment derivation jobs. Rules:
 
 - Never seed a column that real ingestion cannot populate. The demo must not show features the product lacks.
 - All names are invented. No real organization, project, repository or person names.
 - No auth bypass and no default secrets in demo mode.
-- Keep generation deterministic for a given seed and day.
+- Keep generation deterministic. Each project day is generated from its own seed, and every random draw happens whatever `now` is; `now` only decides which records are kept. Do not put a random draw behind a condition that depends on `now`.
 
 ### Database Migrations
 
