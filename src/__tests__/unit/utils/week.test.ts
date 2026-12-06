@@ -5,6 +5,8 @@ import {
   getWeekBoundaries,
   getWeekIdentifier,
   isValidWeekIdentifier,
+  shiftWeek,
+  weeksEndingAt,
 } from "@/lib/utils/week";
 
 describe("Week Utilities", () => {
@@ -234,5 +236,59 @@ describe("getWeekIdentifier and UTC", () => {
     expect(getWeekIdentifier(new Date("2026-03-08T23:30:00Z"))).toBe(
       "2026-W10",
     );
+  });
+});
+
+describe("isValidWeekIdentifier and 53-week years", () => {
+  test("accepts week 53 in years that have one", () => {
+    expect(isValidWeekIdentifier("2020-W53")).toBe(true);
+    expect(isValidWeekIdentifier("2026-W53")).toBe(true);
+  });
+
+  test("rejects week 53 in years that have 52", () => {
+    expect(isValidWeekIdentifier("2025-W53")).toBe(false);
+    expect(isValidWeekIdentifier("2027-W53")).toBe(false);
+  });
+});
+
+describe("shiftWeek", () => {
+  test.each([
+    ["2026-W10", -1, "2026-W09"],
+    ["2026-W10", 1, "2026-W11"],
+    ["2026-W10", 0, "2026-W10"],
+    ["2026-W01", -1, "2025-W52"],
+    ["2027-W01", -1, "2026-W53"],
+    ["2026-W53", 1, "2027-W01"],
+    ["2026-W52", 2, "2027-W01"],
+    ["2027-W01", -54, "2025-W52"],
+  ])("shiftWeek(%s, %i) is %s", (week, delta, expected) => {
+    expect(shiftWeek(week, delta)).toBe(expected);
+  });
+
+  test("rejects an invalid identifier", () => {
+    expect(() => shiftWeek("2026-10", 1)).toThrow("Invalid week identifier");
+  });
+});
+
+describe("weeksEndingAt", () => {
+  test("lists consecutive weeks, oldest first, ending with the given week", () => {
+    expect(weeksEndingAt("2026-W10", 3)).toEqual([
+      "2026-W08",
+      "2026-W09",
+      "2026-W10",
+    ]);
+  });
+
+  test("runs through week 53 when crossing out of a 53-week year", () => {
+    expect(weeksEndingAt("2027-W02", 4)).toEqual([
+      "2026-W52",
+      "2026-W53",
+      "2027-W01",
+      "2027-W02",
+    ]);
+  });
+
+  test("returns just the week itself for a count of one", () => {
+    expect(weeksEndingAt("2026-W10", 1)).toEqual(["2026-W10"]);
   });
 });

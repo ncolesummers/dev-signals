@@ -73,7 +73,7 @@ On Vercel, `vercel.json` schedules both ingestions daily. Both endpoints require
 
 **Metric calculation.** `src/lib/metrics` computes each metric in SQL for a date range, optionally filtered or grouped by project. Durations use `percentile_cont` for p50 and p90 so a few slow outliers do not distort the picture. Definitions are in [METRICS_DEFINITIONS.md](./METRICS_DEFINITIONS.md).
 
-**API.** Route handlers under `src/app/api/metrics` expose each metric by ISO week, for example `GET /api/metrics/pr-cycle-time?week=2025-W02&project=name`, plus `GET /api/metrics/dora` for the four deployment metrics in one response. Pass `allProjects=true` for a per-project breakdown. `POST /api/deployments` records a deployment and requires an API key.
+**API.** Route handlers under `src/app/api/metrics` expose each metric by ISO week, for example `GET /api/metrics/pr-cycle-time?week=2025-W02&project=name`, plus `GET /api/metrics/dora` for the four deployment metrics in one response. Pass `allProjects=true` for a per-project breakdown. `GET /api/metrics/weekly?end=2026-W10&weeks=12&project=name` returns every metric for up to 26 consecutive weeks, computed with one grouped query per table. Weeks with no data come back with null percentiles and rates, not zeros, and each percentile carries its sample size. `POST /api/deployments` records a deployment and requires an API key.
 
 **UI.** `/dashboard` is a client-rendered page with a week selector and one card per deployment metric, each showing the value, a status against its target, and the direction of change from the previous week. Components are built on shadcn/ui and Tailwind CSS.
 

@@ -120,11 +120,42 @@ export function getWeekIdentifier(date: Date): string {
  */
 export function isValidWeekIdentifier(weekIdentifier: string): boolean {
   try {
-    getWeekBoundaries(weekIdentifier);
-    return true;
+    // Most years have 52 ISO weeks and some have 53. A week 53 that does not
+    // exist would silently mean week 1 of the next year, so check that the
+    // identifier survives a round trip.
+    const { startDate } = getWeekBoundaries(weekIdentifier);
+    return getWeekIdentifier(startDate) === weekIdentifier;
   } catch {
     return false;
   }
+}
+
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * The week `delta` weeks after the given one (before it, when negative).
+ *
+ * Works by date arithmetic, so it is right across year boundaries and in
+ * years with 53 weeks.
+ *
+ * @example
+ * shiftWeek("2027-W01", -1) // "2026-W53"
+ */
+export function shiftWeek(weekIdentifier: string, delta: number): string {
+  const { startDate } = getWeekBoundaries(weekIdentifier);
+  return getWeekIdentifier(new Date(startDate.getTime() + delta * WEEK_MS));
+}
+
+/**
+ * `count` consecutive weeks ending with the given one, oldest first.
+ *
+ * @example
+ * weeksEndingAt("2027-W01", 3) // ["2026-W52", "2026-W53", "2027-W01"]
+ */
+export function weeksEndingAt(weekIdentifier: string, count: number): string[] {
+  return Array.from({ length: count }, (_, i) =>
+    shiftWeek(weekIdentifier, i - (count - 1)),
+  );
 }
 
 /**
