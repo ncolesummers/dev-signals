@@ -72,7 +72,9 @@ jobs:
 
   e2e:
     name: End-to-End Tests (Playwright, demo mode)
-    runs-on: ubuntu-latest
+    # Pinned: the Playwright version in the lockfile has no Chromium build
+    # for the image ubuntu-latest now points to.
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
