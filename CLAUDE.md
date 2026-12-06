@@ -13,6 +13,7 @@ DevSignals is an engineering metrics dashboard for DORA and pull request flow. I
 This project uses **Bun** (version pinned in `.bun-version`), not npm or yarn.
 
 ```bash
+bun run demo           # Start in demo mode: in-memory database, synthetic data
 bun dev                # Start development server (http://localhost:3000)
 bun run build          # Build for production
 bun start              # Start production server
@@ -23,7 +24,7 @@ bun run test           # Unit, integration and component tests with coverage
 bun run test:unit
 bun run test:integration
 bun run test:components
-bunx playwright test   # End-to-end tests (needs a running app and database)
+bun run test:e2e       # Playwright against a demo-mode production build
 ```
 
 ```bash
@@ -132,7 +133,8 @@ If MCP endpoint is not available:
 - `azure-devops-client.ts`: environment validation with Zod, connection setup, project discovery. It also defines retry (`withRetry`) and rate limiting helpers, but the ingestion modules do not call them yet.
 - `transformers/`: pure functions that map API responses to table rows. `transform-pr.ts` also derives first review and approval times from comment threads.
 - `azure-devops.ts`: pull request ingestion (fetch, transform, enrich, upsert).
-- `azure-pipelines.ts`: build ingestion, followed by batch flaky run detection.
+- `azure-pipelines.ts`: build ingestion.
+- `flaky-detection.ts`: batch job that marks flaky runs after builds are stored.
 - `types.ts`: shared result and config types.
 
 Nothing ingests deployments from Azure DevOps. Rows in `deployments` come only from `POST /api/deployments`.
@@ -158,7 +160,22 @@ AZURE_DEVOPS_RATE_LIMIT_PER_MIN="200"               # Optional
 
 Three tables in `src/lib/db/schema.ts`: `pull_requests`, `ci_runs` and `deployments`. Types are inferred from the schema (`$inferSelect`, `$inferInsert`).
 
-`src/lib/db/client.ts` exports a single `db`. Under a test runner (see `environment.ts`) it is an in-memory PGlite database from `test-client.ts`; otherwise it connects to `DATABASE_URL`.
+`src/lib/db/client.ts` exports a single `db`. `resolveDatabaseMode` in `environment.ts` picks what backs it:
+
+- `test`: under a test runner, an empty in-memory PGlite database (`test-client.ts`).
+- `demo`: with `DEMO_MODE=true`, an in-memory PGlite database that `src/instrumentation.ts` seeds at startup. Demo mode wins over `DATABASE_URL`.
+- `postgres`: otherwise, the database in `DATABASE_URL`.
+
+Both PGlite modes build their schema by applying the files in `drizzle/migrations` (`pglite.ts`).
+
+### Demo mode
+
+`src/lib/demo/dataset.ts` generates synthetic Azure DevOps API objects (pull requests, threads, reviewers, builds) and deployment events. `seed.ts` loads them through the real transformers and runs the real flaky detection job. Rules:
+
+- Never seed a column that real ingestion cannot populate. The demo must not show features the product lacks.
+- All names are invented. No real organization, project, repository or person names.
+- No auth bypass and no default secrets in demo mode.
+- Keep generation deterministic for a given seed and day.
 
 ### Database Migrations
 
@@ -189,7 +206,9 @@ src/
 │   ├── dashboard/           # MetricCard, WeekSelector and their tests
 │   └── ui/                  # shadcn/ui primitives
 ├── lib/
-│   ├── db/                  # Schema, client, PGlite test client
+│   ├── db/                  # Schema, client, PGlite for tests and demo
+│   ├── demo/                # Synthetic data generator and seeder
+│   ├── deployments/         # Deployment event validation and row mapping
 │   ├── ingestion/           # Azure DevOps ingestion
 │   ├── metrics/             # Metric calculations
 │   └── utils/               # Week arithmetic

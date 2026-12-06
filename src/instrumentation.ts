@@ -1,28 +1,26 @@
 /**
- * Next.js Instrumentation Hook
+ * Next.js instrumentation hook.
  *
- * This file runs ONCE when the Next.js server starts, before any requests
- * are handled. Used for OpenTelemetry (OTEL) setup for observability.
+ * Runs once when the server starts, before it accepts requests. It registers
+ * OpenTelemetry and, in demo mode, fills the in-memory database with
+ * synthetic data.
  *
- * NOTE: Database migrations are handled by GitHub Actions workflows, NOT here.
- * See .github/workflows/preview.yml and .github/workflows/production.yml
- *
- * Docs: https://nextjs.org/docs/app/building-your-application/optimizing/instrumentation
+ * Database migrations for real databases are not run here. They are applied
+ * by the GitHub Actions workflows at deploy time.
  */
 
 import { registerOTel } from "@vercel/otel";
 
-/**
- * Register function - called once on server startup
- *
- * This runs before the Next.js app starts accepting requests.
- * Only runs on the server (not in browser or during build).
- */
 export async function register() {
-  // Only run on server-side (not in edge runtime or browser)
-  if (process.env.NEXT_RUNTIME === "nodejs") {
-    console.log("[Instrumentation] Initializing OpenTelemetry...");
-    registerOTel("dev-signals");
-    console.log("[Instrumentation] ✅ OTEL registered");
+  if (process.env.NEXT_RUNTIME !== "nodejs") return;
+
+  registerOTel("dev-signals");
+
+  if (process.env.DEMO_MODE === "true") {
+    const { seedDemoDatabase } = await import("@/lib/demo/seed");
+    const seeded = await seedDemoDatabase();
+    console.log(
+      `[Demo] Seeded synthetic data: ${seeded.pullRequests} pull requests, ${seeded.ciRuns} pipeline runs (${seeded.flakyRuns} flaky), ${seeded.deployments} deployments`,
+    );
   }
 }

@@ -116,18 +116,6 @@ export function transformCIRun(
   const isFlaky = false;
   const flakyTestCount = 0;
 
-  // Debug logging
-  console.log(`[Transform] Build #${build.buildNumber} "${workflowName}":`, {
-    rawStatus: build.status,
-    rawResult: build.result,
-    mappedStatus: status,
-    mappedConclusion: conclusion,
-    startTime: build.startTime,
-    finishTime: build.finishTime,
-    commitSha: commitSha?.substring(0, 8),
-    project: projectName,
-  });
-
   return {
     runId,
     workflowName,

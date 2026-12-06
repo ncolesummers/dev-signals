@@ -1,7 +1,10 @@
 import { type NextRequest, NextResponse } from "next/server";
-import { z } from "zod";
 import { db } from "@/lib/db/client";
 import { deployments } from "@/lib/db/schema";
+import {
+  deploymentEventSchema,
+  toDeploymentRecord,
+} from "@/lib/deployments/record";
 
 /**
  * POST /api/deployments
@@ -46,44 +49,6 @@ import { deployments } from "@/lib/db/schema";
  * ```
  */
 
-// Validation schema for deployment request body
-const deploymentSchema = z.object({
-  environment: z.enum(["production", "staging", "development"], {
-    message: "environment must be one of: production, staging, development",
-  }),
-  commitSha: z
-    .string()
-    .length(40, "commitSha must be exactly 40 characters (Git SHA-1 hash)")
-    .regex(/^[a-f0-9]+$/i, "commitSha must be a valid hexadecimal hash"),
-  deployedAt: z
-    .string()
-    .datetime({ message: "deployedAt must be a valid ISO 8601 timestamp" }),
-  projectName: z
-    .string()
-    .min(1, "projectName is required")
-    .max(255, "projectName must be 255 characters or less"),
-  orgName: z
-    .string()
-    .min(1, "orgName is required")
-    .max(255, "orgName must be 255 characters or less"),
-  status: z
-    .enum(["success", "failure"], {
-      message: "status must be either: success, failure",
-    })
-    .default("success"),
-  deployedBy: z
-    .string()
-    .max(255, "deployedBy must be 255 characters or less")
-    .optional(),
-  notes: z.string().optional(),
-  repoName: z
-    .string()
-    .max(255, "repoName must be 255 characters or less")
-    .optional(),
-});
-
-type DeploymentRequest = z.infer<typeof deploymentSchema>;
-
 /**
  * Validates API key from Authorization header
  */
@@ -111,16 +76,6 @@ function validateApiKey(request: NextRequest): boolean {
   }
 
   return token === expectedKey;
-}
-
-/**
- * Generates a unique deployment ID
- * Format: deploy_<timestamp>_<short_sha>
- */
-function generateDeploymentId(commitSha: string): string {
-  const timestamp = Date.now();
-  const shortSha = commitSha.substring(0, 8);
-  return `deploy_${timestamp}_${shortSha}`;
 }
 
 export async function POST(request: NextRequest) {
@@ -153,7 +108,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const validationResult = deploymentSchema.safeParse(body);
+    const validationResult = deploymentEventSchema.safeParse(body);
 
     if (!validationResult.success) {
       return NextResponse.json(
@@ -167,32 +122,11 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const data: DeploymentRequest = validationResult.data;
+    const data = validationResult.data;
 
     // 3. Prepare deployment record
-    const deploymentId = generateDeploymentId(data.commitSha);
-    const deployedAt = new Date(data.deployedAt);
-    const isFailed = data.status === "failure";
-
-    const deploymentRecord = {
-      deploymentId,
-      environment: data.environment,
-      repoName: data.repoName ?? null,
-      orgName: data.orgName,
-      projectName: data.projectName,
-      commitSha: data.commitSha,
-      deployedBy: data.deployedBy ?? null,
-      notes: data.notes ?? null,
-      status: data.status,
-      startedAt: deployedAt,
-      completedAt: deployedAt, // For manual deployments, started and completed are the same
-      isFailed,
-      failureReason: isFailed ? (data.notes ?? null) : null,
-      isRollback: false,
-      rollbackOf: null,
-      recoveredAt: null,
-      relatedPRs: [],
-    };
+    const deploymentRecord = toDeploymentRecord(data);
+    const { deploymentId } = deploymentRecord;
 
     // 4. Insert into database
     const [createdDeployment] = await db

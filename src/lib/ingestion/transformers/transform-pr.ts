@@ -260,20 +260,6 @@ export function transformPullRequest(
 
   const closedAt = pr.closedDate ? new Date(pr.closedDate) : null;
 
-  // Debug logging to understand what Azure DevOps API is returning
-  console.log(
-    `[Transform] PR #${pr.pullRequestId} "${pr.title?.substring(0, 50)}...":`,
-    {
-      rawStatus: pr.status,
-      mappedState: state,
-      creationDate: pr.creationDate,
-      closedDate: pr.closedDate,
-      computedUpdatedAt: updatedAt.toISOString(),
-      repo: repoName,
-      project: projectName,
-    },
-  );
-
   // mergedAt approximation: use closedDate when status=3 (completed)
   const mergedAt =
     pr.status === 3 && pr.closedDate ? new Date(pr.closedDate) : null;

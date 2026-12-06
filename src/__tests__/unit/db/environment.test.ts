@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { isTestEnvironment } from "@/lib/db/environment";
+import {
+  isDemoMode,
+  isTestEnvironment,
+  resolveDatabaseMode,
+} from "@/lib/db/environment";
 
 describe("isTestEnvironment", () => {
   test.each([
@@ -30,5 +34,42 @@ describe("isTestEnvironment", () => {
 
   test("reads the real process by default, which is a test run here", () => {
     expect(isTestEnvironment()).toBe(true);
+  });
+});
+
+describe("isDemoMode", () => {
+  test("is true only for DEMO_MODE=true", () => {
+    expect(isDemoMode({ DEMO_MODE: "true" })).toBe(true);
+    expect(isDemoMode({ DEMO_MODE: "1" })).toBe(false);
+    expect(isDemoMode({ DEMO_MODE: "false" })).toBe(false);
+    expect(isDemoMode({})).toBe(false);
+  });
+});
+
+describe("resolveDatabaseMode", () => {
+  const server = "/app/server.js";
+
+  test("uses Postgres by default", () => {
+    expect(
+      resolveDatabaseMode(
+        { DATABASE_URL: "postgres://db.invalid/app" },
+        server,
+      ),
+    ).toBe("postgres");
+  });
+
+  test("demo mode wins over a configured DATABASE_URL", () => {
+    expect(
+      resolveDatabaseMode(
+        { DEMO_MODE: "true", DATABASE_URL: "postgres://db.invalid/app" },
+        server,
+      ),
+    ).toBe("demo");
+  });
+
+  test("a test run wins over demo mode", () => {
+    expect(
+      resolveDatabaseMode({ NODE_ENV: "test", DEMO_MODE: "true" }, server),
+    ).toBe("test");
   });
 });

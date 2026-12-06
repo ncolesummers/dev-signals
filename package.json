@@ -6,6 +6,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
+    "demo": "DEMO_MODE=true next dev",
     "lint": "biome check",
     "format": "biome format --write",
     "test": "bun test src/",
@@ -13,9 +14,12 @@
     "test:integration": "bun test src/__tests__/integration/",
     "test:watch": "bun test --watch src/",
     "test:components": "bun test src/components/",
+    "test:e2e": "playwright test",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@electric-sql/pglite": "^0.3.14",
+    "@faker-js/faker": "^10.1.0",
     "@radix-ui/react-icons": "^1.3.2",
     "@radix-ui/react-select": "^2.2.6",
     "@radix-ui/react-slot": "^1.2.4",
@@ -35,8 +39,6 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.2.0",
-    "@electric-sql/pglite": "^0.3.14",
-    "@faker-js/faker": "^10.1.0",
     "@playwright/test": "^1.56.1",
     "@tailwindcss/postcss": "^4",
     "@testing-library/jest-dom": "^6.9.1",

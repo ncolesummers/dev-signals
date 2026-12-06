@@ -284,6 +284,7 @@ function isRetryableError(error: unknown): boolean {
  * @param operation - Async function to execute
  * @param config - Azure DevOps configuration
  * @param operationName - Name of operation (for logging)
+ * @param minTimeoutMs - First backoff delay in milliseconds (default 1000)
  * @returns Result of the operation
  * @throws {AbortError} For non-retryable errors
  * @throws {Error} After all retry attempts exhausted
@@ -292,6 +293,7 @@ export async function withRetry<T>(
   operation: () => Promise<T>,
   config: AzureDevOpsConfig,
   operationName = "operation",
+  minTimeoutMs = 1000,
 ): Promise<T> {
   // Acquire rate limit token before attempting operation
   await getRateLimiter(config).acquire();
@@ -316,7 +318,7 @@ export async function withRetry<T>(
     {
       retries: config.maxRetries,
       factor: 2, // Exponential backoff factor
-      minTimeout: 1000, // Start with 1 second
+      minTimeout: minTimeoutMs, // First backoff delay
       maxTimeout: 30000, // Max 30 seconds between retries
       randomize: true, // Add jitter to prevent thundering herd
       onFailedAttempt: (failedAttempt) => {
@@ -363,52 +365,4 @@ export async function withTimeout<T>(
  */
 export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-/**
- * Log a message with INFO level
- *
- * @param message - Message to log
- * @param metadata - Optional metadata object
- */
-export function logInfo(message: string, metadata?: Record<string, unknown>) {
-  if (metadata) {
-    console.log(`[INFO] ${message}`, metadata);
-  } else {
-    console.log(`[INFO] ${message}`);
-  }
-}
-
-/**
- * Log a message with WARN level
- *
- * @param message - Message to log
- * @param metadata - Optional metadata object
- */
-export function logWarn(message: string, metadata?: Record<string, unknown>) {
-  if (metadata) {
-    console.warn(`[WARN] ${message}`, metadata);
-  } else {
-    console.warn(`[WARN] ${message}`);
-  }
-}
-
-/**
- * Log a message with ERROR level
- *
- * @param message - Message to log
- * @param error - Optional error object
- * @param metadata - Optional metadata object
- */
-export function logError(
-  message: string,
-  error?: unknown,
-  metadata?: Record<string, unknown>,
-) {
-  const errorMessage = error instanceof Error ? error.message : String(error);
-  if (metadata) {
-    console.error(`[ERROR] ${message}: ${errorMessage}`, metadata);
-  } else {
-    console.error(`[ERROR] ${message}: ${errorMessage}`);
-  }
 }

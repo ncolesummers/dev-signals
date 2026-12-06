@@ -70,9 +70,11 @@ jobs:
           # Placeholder so the build can import the database client
           DATABASE_URL: "postgresql://test:test@localhost:5432/test"
 
-  smoke:
-    name: Smoke Test (production server)
-    runs-on: ubuntu-latest
+  e2e:
+    name: End-to-End Tests (Playwright, demo mode)
+    # Pinned: the Playwright version in the lockfile has no Chromium build
+    # for the image ubuntu-latest now points to.
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -85,20 +87,19 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Build and start the production server
-        run: |
-          bun run build
-          bun run start &
-          for i in {1..20}; do
-            if curl -sf http://localhost:3000/api/health > /dev/null; then
-              echo "Server is ready"
-              break
-            fi
-            echo "Waiting for server (attempt $i/20)"
-            sleep 0.5
-          done
-        env:
-          DATABASE_URL: "postgresql://test:test@localhost:5432/test"
+      - name: Install Chromium
+        run: bunx playwright install --with-deps chromium
 
-      - name: Health endpoint responds
-        run: curl -f http://localhost:3000/api/health
+      # Playwright builds the app and starts it in demo mode, which uses an
+      # in-memory database seeded with synthetic data. No secrets or services
+      # are involved.
+      - name: Run Playwright tests
+        run: bun run test:e2e
+
+      - name: Upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 7

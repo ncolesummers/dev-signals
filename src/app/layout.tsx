@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
+import { isDemoMode } from "@/lib/db/environment";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -28,6 +29,12 @@ export default function RootLayout({
       <body
         className={`${geistSans.variable} ${geistMono.variable} antialiased`}
       >
+        {isDemoMode() && (
+          <p className="border-b bg-muted px-4 py-2 text-center text-sm text-muted-foreground">
+            Demo mode. All organizations, projects and figures shown are
+            synthetic.
+          </p>
+        )}
         {children}
       </body>
     </html>

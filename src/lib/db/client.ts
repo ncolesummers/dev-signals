@@ -1,45 +1,36 @@
-import type { PgliteDatabase } from "drizzle-orm/pglite";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
-import { isTestEnvironment } from "./environment";
+import { resolveDatabaseMode } from "./environment";
+import type { PgliteDb } from "./pglite";
 import * as schema from "./schema";
 
-// ============================================================================
-// DATABASE CLIENT - SMART TEST/PRODUCTION ROUTING
-// ============================================================================
-// This client automatically routes to the correct database based on environment:
-// - In tests (NODE_ENV=test): Uses PGlite (Postgres in WebAssembly, in-memory)
-// - In production/dev: Uses real Neon connection
-//
-// This enables metric calculation functions to import `db` from this file
-// without needing to know whether they're running in tests or production.
-//
-// See GitHub Issue #39 for context on test database safety.
-// ============================================================================
+/**
+ * The application's database handle.
+ *
+ * Everything imports `db` from here and does not need to know which database
+ * is behind it. See `resolveDatabaseMode` for how the choice is made.
+ */
+let db: PostgresJsDatabase<typeof schema> | PgliteDb;
 
-// In test environment, use PGlite (imported dynamically to avoid circular deps)
-// In production, use real Neon connection
-let db: PostgresJsDatabase<typeof schema> | PgliteDatabase<typeof schema>;
+const mode = resolveDatabaseMode();
 
-if (isTestEnvironment()) {
-  console.log("[DB] Using PGlite test database (in-memory)");
-  // Dynamic import to avoid loading test-client in production
-  const { testDb } = await import("./test-client");
-  db = testDb;
-} else {
-  console.log("[DB] Using production Neon database");
-  // Validate DATABASE_URL exists (only required for production path)
+if (mode === "postgres") {
   if (!process.env.DATABASE_URL) {
-    throw new Error("DATABASE_URL environment variable is not set");
+    throw new Error(
+      "DATABASE_URL is not set. Set it, or start the app with `bun run demo` to use synthetic data.",
+    );
   }
-  // Create Neon connection client
-  // Note: { prepare: false } is required for Neon's connection pooling in serverless environments
+  // prepare: false is required for Neon's pooled connections
   const client = postgres(process.env.DATABASE_URL, { prepare: false });
   db = drizzle(client, { schema });
+} else {
+  // Loaded on demand so the PGlite WebAssembly build is never pulled into a
+  // process that talks to a real database.
+  const { getPglite } = await import("./pglite");
+  const instance = getPglite(mode);
+  await instance.ready;
+  db = instance.db;
 }
 
-export { db };
-
-// Export schema for convenience
-export { schema };
+export { db, schema };

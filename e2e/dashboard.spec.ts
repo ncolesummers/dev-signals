@@ -1,357 +1,218 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
+import { DEMO_NOW } from "./demo";
 
 /**
- * E2E Tests for DORA Metrics Dashboard
+ * End-to-end tests for the dashboard, run against the demo server.
  *
- * Tests the complete user flow:
- * - Page loads successfully
- * - All 4 metric cards are displayed
- * - Week selector works
- * - Metrics update when week changes
- * - Loading and error states
- * - Responsive design
- * - Accessibility
+ * Expected values are read from the API in each test rather than hard-coded,
+ * so the suite checks that the page shows what the API returns without
+ * depending on the exact synthetic numbers.
  */
 
-test.describe("DORA Metrics Dashboard", () => {
+const CURRENT_WEEK = "2026-W11";
+const PREVIOUS_WEEK = "2026-W10";
+
+const CARD_NAMES = [
+  "Deployment Frequency",
+  "Lead Time for Changes",
+  "Change Failure Rate",
+  "Mean Time to Recovery",
+];
+
+function card(page: Page, name: string) {
+  return page.getByRole("article").filter({ hasText: name });
+}
+
+async function doraMetrics(page: Page, week: string) {
+  const response = await page.request.get(`/api/metrics/dora?week=${week}`);
+  expect(response.ok()).toBe(true);
+  return response.json();
+}
+
+test.beforeEach(async ({ page }) => {
+  // Pin the browser clock to the moment the demo data was generated for
+  await page.clock.setFixedTime(new Date(DEMO_NOW));
+});
+
+test.describe("dashboard", () => {
   test.beforeEach(async ({ page }) => {
-    // Navigate to dashboard before each test
     await page.goto("/dashboard");
   });
 
-  test.describe("Page Load and Initial State", () => {
-    test("should load dashboard page successfully", async ({ page }) => {
-      // Check page title
-      await expect(page.locator("h1")).toContainText("DORA Metrics Dashboard");
-
-      // Check description
-      await expect(
-        page.locator("text=Track deployment frequency"),
-      ).toBeVisible();
-    });
-
-    test("should display all 4 DORA metric cards", async ({ page }) => {
-      // Check for 4 metric cards
-      const cards = page.locator('[role="article"]');
-      await expect(cards).toHaveCount(4);
-
-      // Check each metric card by name
-      await expect(page.locator("text=Deployment Frequency")).toBeVisible();
-      await expect(page.locator("text=Lead Time for Changes")).toBeVisible();
-      await expect(page.locator("text=Change Failure Rate")).toBeVisible();
-      await expect(page.locator("text=Mean Time to Recovery")).toBeVisible();
-    });
-
-    test("should display week selector", async ({ page }) => {
-      // Check for week selector combobox
-      const weekSelector = page.locator('[role="combobox"]');
-      await expect(weekSelector).toBeVisible();
-
-      // Should show "Current Week" by default
-      await expect(weekSelector).toContainText("Current Week");
-    });
+  test("shows the heading and says the data is synthetic", async ({ page }) => {
+    await expect(
+      page.getByRole("heading", { level: 1, name: "DORA Metrics Dashboard" }),
+    ).toBeVisible();
+    await expect(page.getByText("Demo mode.")).toBeVisible();
   });
 
-  test.describe("Metric Cards", () => {
-    test("should display metric card components correctly", async ({
-      page,
-    }) => {
-      // Wait for metrics to load
-      await page.waitForSelector('[role="article"]', { state: "visible" });
-
-      // Check first card (Deployment Frequency)
-      const deploymentCard = page
-        .locator('[role="article"]')
-        .filter({ hasText: "Deployment Frequency" });
-
-      // Should have status badge
-      await expect(
-        deploymentCard.locator("text=/On Target|Needs Attention|Off Target/"),
-      ).toBeVisible();
-
-      // Should have a value (number or N/A)
-      await expect(
-        deploymentCard.locator('[aria-label^="Value:"]'),
-      ).toBeVisible();
-    });
-
-    test("should show loading state initially", async ({ page }) => {
-      // Navigate to dashboard
-      await page.goto("/dashboard");
-
-      // Loading spinner should appear briefly
-      const loadingSpinner = page.locator('[aria-label="Loading metric data"]');
-
-      // Wait for at least one spinner to appear (may be fast)
-      try {
-        await expect(loadingSpinner.first()).toBeVisible({ timeout: 2000 });
-      } catch {
-        // Loading may be too fast to catch, which is fine
-      }
-
-      // Eventually metrics should load
-      await expect(page.locator('[role="article"]')).toHaveCount(4);
-    });
-
-    test("should display status badges with correct colors", async ({
-      page,
-    }) => {
-      // Wait for metrics to load
-      await page.waitForSelector('[role="article"]', { state: "visible" });
-
-      // Check that badges exist and have color classes
-      const badges = page.locator('[aria-label^="Status:"]');
-      const badgeCount = await badges.count();
-
-      expect(badgeCount).toBeGreaterThan(0);
-
-      // Check that at least one badge has a color class
-      const firstBadge = badges.first();
-      const className = await firstBadge.getAttribute("class");
-
-      expect(className).toMatch(/bg-(green|yellow|red)-500/);
-    });
-  });
-
-  test.describe("Week Selection", () => {
-    test("should open week selector dropdown", async ({ page }) => {
-      // Click week selector
-      const weekSelector = page.locator('[role="combobox"]');
-      await weekSelector.click();
-
-      // Options should be visible
-      const options = page.locator('[role="option"]');
-      await expect(options.first()).toBeVisible();
-
-      // Should have multiple week options
-      const optionCount = await options.count();
-      expect(optionCount).toBeGreaterThanOrEqual(12);
-    });
-
-    test("should display week options with correct format", async ({
-      page,
-    }) => {
-      // Open week selector
-      await page.locator('[role="combobox"]').click();
-
-      // First option should be "Current Week"
-      const firstOption = page.locator('[role="option"]').first();
-      await expect(firstOption).toContainText("Current Week");
-
-      // Second option should have format "Week N, YYYY (Month DD - Month DD)"
-      const secondOption = page.locator('[role="option"]').nth(1);
-      await expect(secondOption).toContainText(/Week \d+, \d{4}/);
-    });
-
-    test("should update metrics when week is selected", async ({ page }) => {
-      // Wait for initial load
-      await page.waitForSelector('[role="article"]', { state: "visible" });
-
-      // Get initial deployment frequency value
-      const deploymentCard = page
-        .locator('[role="article"]')
-        .filter({ hasText: "Deployment Frequency" });
-      const _initialValue = await deploymentCard
-        .locator('[aria-label^="Value:"]')
-        .textContent();
-
-      // Open week selector and select a different week
-      await page.locator('[role="combobox"]').click();
-      await page.locator('[role="option"]').nth(1).click();
-
-      // Wait for API call and re-render
-      await page.waitForTimeout(500);
-
-      // Footer should show different week
-      const footer = page.locator("text=/Showing metrics for/");
-      await expect(footer).toBeVisible();
-    });
-
-    test("should close dropdown after selection", async ({ page }) => {
-      // Open dropdown
-      await page.locator('[role="combobox"]').click();
-      await expect(page.locator('[role="option"]').first()).toBeVisible();
-
-      // Select an option
-      await page.locator('[role="option"]').nth(1).click();
-
-      // Dropdown should close
-      await expect(page.locator('[role="option"]').first()).not.toBeVisible();
-    });
-  });
-
-  test.describe("Responsive Design", () => {
-    test("should display cards in grid on desktop", async ({ page }) => {
-      // Set desktop viewport
-      await page.setViewportSize({ width: 1280, height: 720 });
-
-      // Wait for cards to load
-      await page.waitForSelector('[role="article"]', { state: "visible" });
-
-      // Check grid layout class
-      const grid = page.locator(".grid");
-      await expect(grid).toBeVisible();
-
-      // Should have grid column classes
-      const className = await grid.getAttribute("class");
-      expect(className).toContain("grid");
-    });
-
-    test("should stack cards vertically on mobile", async ({ page }) => {
-      // Set mobile viewport
-      await page.setViewportSize({ width: 375, height: 667 });
-
-      // Wait for cards to load
-      await page.waitForSelector('[role="article"]', { state: "visible" });
-
-      // All cards should still be visible
-      const cards = page.locator('[role="article"]');
-      await expect(cards).toHaveCount(4);
-    });
-
-    test("should make week selector full width on mobile", async ({ page }) => {
-      // Set mobile viewport
-      await page.setViewportSize({ width: 375, height: 667 });
-
-      // Week selector should be visible
-      const weekSelector = page.locator('[role="combobox"]');
-      await expect(weekSelector).toBeVisible();
-
-      // Should have w-full class
-      const className = await weekSelector.getAttribute("class");
-      expect(className).toContain("w-full");
-    });
-  });
-
-  test.describe("Accessibility", () => {
-    test("should have proper ARIA labels on metric cards", async ({ page }) => {
-      // Wait for cards to load
-      await page.waitForSelector('[role="article"]', { state: "visible" });
-
-      // Check for aria-label on cards
-      const deploymentCard = page.locator(
-        '[aria-label="Deployment frequency metric card"]',
+  test("shows one card per deployment metric with a status", async ({
+    page,
+  }) => {
+    await expect(page.getByRole("article")).toHaveCount(CARD_NAMES.length);
+    for (const name of CARD_NAMES) {
+      await expect(card(page, name)).toBeVisible();
+      await expect(card(page, name).getByLabel(/^Status:/)).toHaveText(
+        /On Target|Needs Attention|Off Target/,
       );
-      await expect(deploymentCard).toBeVisible();
-
-      const leadTimeCard = page.locator(
-        '[aria-label="Lead time for changes metric card"]',
-      );
-      await expect(leadTimeCard).toBeVisible();
-    });
-
-    test("should be keyboard navigable", async ({ page }) => {
-      // Tab to week selector
-      await page.keyboard.press("Tab");
-      await page.keyboard.press("Tab");
-      await page.keyboard.press("Tab");
-
-      // Week selector should be focused
-      const weekSelector = page.locator('[role="combobox"]');
-      await expect(weekSelector).toBeFocused();
-
-      // Open with Enter key
-      await page.keyboard.press("Enter");
-
-      // Options should be visible
-      await expect(page.locator('[role="option"]').first()).toBeVisible();
-
-      // Navigate with arrow keys
-      await page.keyboard.press("ArrowDown");
-      await page.keyboard.press("ArrowDown");
-
-      // Select with Enter
-      await page.keyboard.press("Enter");
-
-      // Dropdown should close
-      await expect(page.locator('[role="option"]').first()).not.toBeVisible();
-    });
-
-    test("should have sufficient color contrast", async ({ page }) => {
-      // Wait for cards to load
-      await page.waitForSelector('[role="article"]', { state: "visible" });
-
-      // Check that status badges are visible (implies good contrast)
-      const badges = page.locator('[aria-label^="Status:"]');
-      await expect(badges.first()).toBeVisible();
-
-      // Check that metric values are visible
-      const values = page.locator('[aria-label^="Value:"]');
-      await expect(values.first()).toBeVisible();
-    });
-
-    test("should have proper heading hierarchy", async ({ page }) => {
-      // Check h1 exists
-      const h1 = page.locator("h1");
-      await expect(h1).toHaveCount(1);
-      await expect(h1).toContainText("DORA Metrics Dashboard");
-
-      // Metric card titles should be appropriately marked
-      const cardTitles = page.locator('[role="article"] > div > div > div');
-      expect(await cardTitles.count()).toBeGreaterThan(0);
-    });
+    }
   });
 
-  test.describe("Error Handling", () => {
-    test("should handle network errors gracefully", async ({ page }) => {
-      // Intercept API call and return error
-      await page.route("**/api/metrics/dora*", (route) => {
-        route.abort("failed");
-      });
+  test("shows the deployment count the API reports for the current week", async ({
+    page,
+  }) => {
+    const metrics = await doraMetrics(page, CURRENT_WEEK);
+    expect(metrics.deploymentFrequency.count).toBeGreaterThan(0);
 
-      // Navigate to dashboard
-      await page.goto("/dashboard");
-
-      // Should show error state
-      await expect(page.locator("text=/Failed to load|error/i")).toBeVisible();
-
-      // Should have retry button
-      await expect(page.locator("button:has-text('Retry')")).toBeVisible();
-    });
-
-    test("should retry loading metrics on retry button click", async ({
-      page,
-    }) => {
-      // Intercept first request to fail, second to succeed
-      let requestCount = 0;
-
-      await page.route("**/api/metrics/dora*", (route) => {
-        requestCount++;
-        if (requestCount === 1) {
-          route.abort("failed");
-        } else {
-          route.continue();
-        }
-      });
-
-      // Navigate to dashboard
-      await page.goto("/dashboard");
-
-      // Should show error
-      await expect(page.locator("text=/Failed to load/i")).toBeVisible();
-
-      // Click retry button
-      await page.locator("button:has-text('Retry')").first().click();
-
-      // Should eventually load metrics
-      await expect(page.locator('[role="article"]')).toHaveCount(4);
-    });
+    await expect(
+      card(page, "Deployment Frequency").getByLabel(/^Value:/),
+    ).toHaveText(String(metrics.deploymentFrequency.count));
+    await expect(
+      page.getByText(`Showing metrics for ${CURRENT_WEEK}`),
+    ).toBeVisible();
   });
 
-  test.describe("Footer Information", () => {
-    test("should display week date range in footer", async ({ page }) => {
-      // Wait for metrics to load
-      await page.waitForSelector('[role="article"]', { state: "visible" });
+  test("shows the change failure rate the API reports", async ({ page }) => {
+    const metrics = await doraMetrics(page, CURRENT_WEEK);
 
-      // Wait for footer to appear
-      await page.waitForSelector("text=/Showing metrics for/", {
-        timeout: 5000,
+    await expect(
+      card(page, "Change Failure Rate").getByLabel(/^Value:/),
+    ).toHaveText(metrics.changeFailureRate.percentage.toFixed(1));
+  });
+
+  test("defaults the week selector to the current week and lists 12 weeks", async ({
+    page,
+  }) => {
+    const selector = page.getByRole("combobox");
+    await expect(selector).toContainText("Current Week");
+
+    await selector.click();
+    await expect(page.getByRole("option")).toHaveCount(12);
+    await expect(page.getByRole("option").nth(1)).toHaveText(
+      /^Week 10, 2026 \(Mar 2 - Mar 8\)$/,
+    );
+  });
+
+  test("loads the selected week's metrics", async ({ page }) => {
+    const previous = await doraMetrics(page, PREVIOUS_WEEK);
+
+    await page.getByRole("combobox").click();
+    await page.getByRole("option").nth(1).click();
+
+    await expect(page.getByRole("option")).toHaveCount(0);
+    await expect(
+      page.getByText(`Showing metrics for ${PREVIOUS_WEEK}`),
+    ).toBeVisible();
+    await expect(
+      card(page, "Deployment Frequency").getByLabel(/^Value:/),
+    ).toHaveText(String(previous.deploymentFrequency.count));
+  });
+
+  test("lets a keyboard user change the week", async ({ page }) => {
+    const selector = page.getByRole("combobox");
+    await selector.focus();
+    await page.keyboard.press("Enter");
+    // The list opens with focus on the selected (current) week
+    await expect(page.getByRole("option").first()).toBeFocused();
+
+    await page.keyboard.press("ArrowDown");
+    await expect(page.getByRole("option").nth(1)).toBeFocused();
+    await page.keyboard.press("Enter");
+
+    await expect(page.getByRole("option")).toHaveCount(0);
+    await expect(
+      page.getByText(`Showing metrics for ${PREVIOUS_WEEK}`),
+    ).toBeVisible();
+  });
+
+  test("stacks the cards in one column on a phone", async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 800 });
+    await expect(page.getByRole("article")).toHaveCount(CARD_NAMES.length);
+
+    const boxes = await Promise.all(
+      CARD_NAMES.map((name) => card(page, name).boundingBox()),
+    );
+    const lefts = new Set(boxes.map((box) => Math.round(box?.x ?? -1)));
+    expect(lefts.size).toBe(1);
+    for (const box of boxes) {
+      expect(box?.width).toBeLessThanOrEqual(375);
+    }
+  });
+
+  test("lays the cards out side by side on a desktop", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await expect(page.getByRole("article")).toHaveCount(CARD_NAMES.length);
+
+    const boxes = await Promise.all(
+      CARD_NAMES.map((name) => card(page, name).boundingBox()),
+    );
+    const tops = new Set(boxes.map((box) => Math.round(box?.y ?? -1)));
+    expect(tops.size).toBe(1);
+  });
+});
+
+test.describe("dashboard when the API is unavailable", () => {
+  test("shows an error with a retry on every card, and recovers", async ({
+    page,
+  }) => {
+    let failing = true;
+    await page.route("**/api/metrics/dora*", (route) =>
+      failing ? route.abort("failed") : route.continue(),
+    );
+
+    await page.goto("/dashboard");
+
+    await expect(page.getByRole("article").getByRole("alert")).toHaveCount(
+      CARD_NAMES.length,
+    );
+    await expect(page.getByLabel(/^Status:/)).toHaveCount(0);
+
+    failing = false;
+    await page.getByRole("button", { name: "Retry" }).first().click();
+
+    await expect(page.getByRole("article").getByRole("alert")).toHaveCount(0);
+    await expect(page.getByLabel(/^Status:/)).toHaveCount(CARD_NAMES.length);
+  });
+});
+
+test.describe("landing page", () => {
+  test("links to the dashboard", async ({ page }) => {
+    await page.goto("/");
+    await expect(
+      page.getByRole("heading", { level: 1, name: "DevSignals" }),
+    ).toBeVisible();
+
+    await page.getByRole("link", { name: "View Dashboard" }).click();
+    await expect(page).toHaveURL(/\/dashboard$/);
+  });
+});
+
+test.describe("write endpoints in demo mode", () => {
+  test("ingestion still requires the cron secret", async ({ request }) => {
+    for (const path of ["/api/ingest/pull-requests", "/api/ingest/ci-runs"]) {
+      const anonymous = await request.get(path);
+      expect(anonymous.status()).toBe(401);
+
+      const guessed = await request.get(path, {
+        headers: { Authorization: "Bearer demo" },
       });
+      expect(guessed.status()).toBe(401);
+    }
+  });
 
-      // Footer should show week identifier and date range
-      const footer = page.locator("text=/Showing metrics for/");
-      await expect(footer).toBeVisible();
-      await expect(footer).toContainText(/\d{4}-W\d{2}/);
+  test("recording a deployment still requires the API key", async ({
+    request,
+  }) => {
+    const response = await request.post("/api/deployments", {
+      headers: { Authorization: "Bearer demo" },
+      data: {
+        environment: "production",
+        commitSha: "a".repeat(40),
+        deployedAt: DEMO_NOW,
+        projectName: "storefront",
+        orgName: "demo-org",
+      },
     });
+    expect(response.status()).toBe(401);
   });
 });
