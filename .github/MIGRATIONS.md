@@ -37,7 +37,6 @@ Developer creates PR
 Preview Workflow (.github/workflows/preview.yml)
   ├─ Create Neon preview branch
   ├─ Run migrations on preview database
-  ├─ Run integration tests
   └─ Deploy to Vercel preview
   ↓
 Team reviews PR (tests passing, preview works)
@@ -54,16 +53,14 @@ Cleanup Workflow (.github/workflows/cleanup.yml)
 
 ### Three GitHub Actions Workflows
 
-1. **`preview.yml`** - Runs on PR open/update
+1. **`preview.yml`** - Runs when a PR changes the schema, migrations or migration runner
    - Creates isolated Neon preview branch (e.g., `preview/pr-123`)
    - Runs `bun run drizzle-kit migrate` against preview database
-   - Runs integration tests against migrated database
    - Deploys to Vercel preview environment
    - Comments on PR with preview URL and database info
 
 2. **`production.yml`** - Runs on merge to main
    - Runs `bun run drizzle-kit migrate` against production database
-   - Runs smoke tests to verify migration success
    - Deploys to Vercel production
 
 3. **`cleanup.yml`** - Runs when PR closes
@@ -137,22 +134,19 @@ git push origin your-branch-name
 The **preview workflow** will automatically:
 1. Create a Neon preview branch
 2. Apply your migration to the preview database
-3. Run tests to verify schema changes work
-4. Deploy a preview environment
+3. Deploy a preview environment
 
 ### Step 6: Verify Preview
 
 - Check the PR comment for preview URL and database info
 - Test the preview deployment
-- Verify integration tests pass
 - Review the migration SQL in the GitHub Actions log
 
 ### Step 7: Merge to Production
 
 When PR is merged to `main`, the **production workflow** will:
 1. Apply migrations to production database
-2. Run smoke tests
-3. Deploy to Vercel production
+2. Deploy to Vercel production
 
 ---
 
@@ -168,7 +162,7 @@ When PR is merged to `main`, the **production workflow** will:
 
 **Migration testing:**
 - Migrations run on preview database first
-- Integration tests verify schema changes work
+- Integration tests run in the CI workflow against in-process PGlite, not against the preview branch
 - Catch issues before production deployment
 
 ### What Happens in Production
