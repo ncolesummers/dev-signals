@@ -1,162 +1,92 @@
-# DevSignals Metrics Definitions
+# DevSignals metric definitions
 
-This document defines all metrics tracked by DevSignals and their calculation methods.
+This document defines each metric the code calculates, with the exact rule used. It describes what is implemented. Metrics that were planned and never built are listed at the end so nobody mistakes them for features.
 
-## Purpose
+## Principles
 
-DevSignals helps diagnose why we ship slowly in one-week sprints by tracking **team and system metrics only** (not individual performance). All metrics use **medians and p90** aggregations to understand typical and worst-case performance.
+- **Teams and systems, not individuals.** Every metric aggregates by project or across the organization. Nothing is reported per author or per reviewer.
+- **Medians and 90th percentiles, not averages.** Durations are reported as p50 and p90 using Postgres `percentile_cont`, so one pull request that sat open for a month does not move the headline number.
+- **ISO weeks in UTC.** A week runs from Monday 00:00:00 to Sunday 23:59:59.999 UTC and is identified as `YYYY-Wnn`. All timestamps are stored in UTC.
+- **Missing data is excluded, not guessed.** A pull request with no recorded review is left out of review wait. A metric with no qualifying rows returns `null` percentiles and a count of zero.
 
----
+## Deployment metrics
 
-## DORA Metrics
+These read the `deployments` table. Only rows with `environment = 'production'` are considered, and a row belongs to the week its `started_at` falls in.
 
-### 1. Deployment Frequency
-**What:** How often we deploy to production
-**Why:** Higher deployment frequency indicates better flow and smaller batch sizes
-**Calculation:** Count of successful deployments to production per week
-**Target:** Daily (5+ per week)
-**Data source:** `deployments` table where `environment = 'production'` and `status = 'success'`
+### Deployment frequency
 
-### 2. Lead Time for Changes
-**What:** Time from first commit to production deployment
-**Why:** Shorter lead time means faster value delivery
-**Calculation:** Median and p90 of `(deployment.completedAt - pr.createdAt)` for merged PRs
-**Target:** < 1 day (median), < 3 days (p90)
-**Data source:** `deployments.completedAt - pull_requests.createdAt` for merged PRs
-**Notes:**
-- Only count PRs that were actually deployed (linked via `deployments.relatedPRs`)
-- Exclude draft PRs and PRs merged to non-main branches
+- **Definition:** number of production deployments with `status = 'success'` in the week.
+- **Target:** 5 or more per week.
 
-### 3. Change Failure Rate (CFR)
-**What:** Percentage of deployments that fail or require rollback
-**Why:** Lower CFR indicates higher quality and better testing
-**Calculation:** `(failed deployments / total deployments) * 100`
-**Target:** < 15%
-**Data source:** `deployments` table where `isFailed = true` or `isRollback = true`
-**Notes:** Stub early in MVP - will be refined based on incident tracking
+### Lead time for changes
 
-### 4. Mean Time to Recovery (MTTR)
-**What:** Time to restore service after a failed deployment
-**Why:** Lower MTTR indicates better incident response
-**Calculation:** Median and p90 of `(deployment.recoveredAt - deployment.completedAt)` for failed deployments
-**Target:** < 1 hour
-**Data source:** `deployments.recoveredAt - deployments.completedAt` for failed deployments
-**Notes:** Stub early in MVP - requires incident tracking and recovery timestamps
+- **Definition:** p50 and p90 of `deployment.completed_at - pull_request.created_at`, taken over every pull request listed in a successful production deployment's `related_prs`.
+- **Target:** median under 1 day, p90 under 3 days.
+- **Limitation:** nothing populates `related_prs` yet, so this returns no value for real data.
 
----
+### Change failure rate
 
-## Flow Diagnostic Metrics
+- **Definition:** production deployments where `is_failed` or `is_rollback` is true, divided by all production deployments in the week.
+- **Target:** under 15%.
+- **Limitation:** `is_rollback` is never set by any code path. Only deployments recorded with `status: "failure"` count as failures.
 
-### 5. PR Cycle Time
-**What:** Total time from PR open to merge
-**Why:** Identifies bottlenecks in the review and merge process
-**Calculation:** Median and p90 of `(pr.mergedAt - pr.createdAt)` for merged PRs
-**Target:** < 4 hours (median), < 1 day (p90)
-**Data source:** `pull_requests.mergedAt - pull_requests.createdAt`
-**Filters:** Exclude draft PRs, only include merged PRs
+### Time to recovery
 
-### 6. PR Review Wait Time
-**What:** Time from PR open to first review
-**Why:** Long wait times indicate reviewer availability issues
-**Calculation:** Median and p90 of `(pr.firstReviewAt - pr.createdAt)`
-**Target:** < 2 hours (median), < 8 hours (p90)
-**Data source:** `pull_requests.firstReviewAt - pull_requests.createdAt`
-**Counter-metric:** Reviewer load (number of PRs per reviewer)
+- **Definition:** p50 and p90 of `recovered_at - completed_at` over failed production deployments that have both timestamps.
+- **Target:** median under 1 hour.
+- **Limitation:** nothing writes `recovered_at` yet, so this returns no value.
 
-### 7. PR Size Distribution
-**What:** Distribution of PR sizes by lines changed
-**Why:** Smaller PRs are easier to review and less risky
-**Calculation:** Histogram of `(pr.additions + pr.deletions)` in buckets:
-- XS: 0-50 lines
-- S: 51-200 lines
-- M: 201-500 lines
-- L: 501-1000 lines
-- XL: 1000+ lines
-**Target:** 80% of PRs are S or smaller
-**Data source:** `pull_requests.additions + pull_requests.deletions`
+## Pull request metrics
 
-### 8. Percentage Merged by Wednesday
-**What:** What % of PRs opened Monday-Tuesday are merged by Wednesday EOD
-**Why:** Indicates if we're on track to ship by end of week
-**Calculation:** `(PRs merged by Wed / PRs opened Mon-Tue) * 100`
-**Target:** > 70%
-**Data source:** `pull_requests` filtered by created/merged timestamps and week boundaries
-**Notes:** Week starts on **Monday** (configurable)
+These read the `pull_requests` table. Draft pull requests are excluded, and a pull request belongs to the week it was created in.
 
-### 9. Flaky Test Rate
-**What:** Percentage of CI runs that fail due to flaky tests
-**Why:** Flaky tests slow down development and erode trust in CI
-**Calculation:** `(flaky CI runs / total CI runs) * 100`
-**Target:** < 5%
-**Data source:** `ci_runs.isFlaky = true`
-**Notes:** Requires manual flagging or pattern detection for flaky failures
+### PR cycle time
 
-### 10. Failed Pipeline Runs
-**What:** Percentage of CI pipeline runs that fail
-**Why:** High failure rate indicates code quality or infrastructure issues
-**Calculation:** `(failed CI runs / total CI runs) * 100`
-**Target:** < 20%
-**Data source:** `ci_runs.status = 'failure'`
+- **Definition:** p50 and p90 of `merged_at - created_at` over merged pull requests.
+- **Target:** median under 4 hours, p90 under 1 day.
+- **Note:** Azure DevOps reports one close time for a completed pull request, and that is used as the merge time.
 
----
+### PR review wait
 
-## Ritual Aid Metrics
+- **Definition:** p50 and p90 of `first_review_at - created_at` over pull requests that have a first review time.
+- **Target:** median under 2 hours, p90 under 8 hours.
+- **How first review is found:** the publish time of the earliest comment thread on the pull request that is not deleted and has at least one comment.
 
-### 11. Reviewer SLA: % < 24 hours
-**What:** Percentage of PRs that receive first review within 24 hours
-**Why:** Supports sprint rituals and keeps work flowing
-**Calculation:** `(PRs with firstReviewAt within 24h / total PRs) * 100`
-**Target:** > 80%
-**Data source:** `pull_requests` where `(firstReviewAt - createdAt) < 24 hours`
+### PR size distribution
 
-### 12. Blocked PR Panel
-**What:** List of PRs currently blocked (by label or staleness)
-**Why:** Makes blockers visible for daily standup
-**Calculation:** List of PRs with `labels` containing "blocked" OR open > 3 days with no reviews
-**Target:** 0 blocked PRs
-**Data source:** `pull_requests` filtered by labels and timestamps
+- **Definition:** merged pull requests bucketed by `additions + deletions`.
 
----
+| Bucket | Lines changed |
+| --- | --- |
+| XS | 0 to 50 |
+| S | 51 to 200 |
+| M | 201 to 500 |
+| L | 501 to 1000 |
+| XL | more than 1000 |
 
-## Counter-Metric Guardrails
+- **Target:** 80% of pull requests are S or smaller.
+- **Limitation:** ingestion does not fetch line counts yet. `additions` and `deletions` are stored as zero, so every pull request is counted as XS.
 
-To prevent gaming metrics, we track these counter-metrics:
+## Pipeline metrics
 
-| Primary Metric | Counter-Metric | Why |
-|----------------|----------------|-----|
-| PR Cycle Time | PR Size | Avoid tiny PRs that are trivial |
-| PR Review Wait | Reviewer Load | Ensure reviews aren't rushed |
-| Deployment Frequency | Change Failure Rate | Avoid shipping broken code |
-| Lead Time | Test Coverage | Don't skip testing to ship faster |
+These read the `ci_runs` table and are available as library functions in `src/lib/metrics/flaky-tests.ts`. They have no API route and are not on the dashboard. A run belongs to the week its `started_at` falls in.
 
----
+### Flaky pipeline rate
 
-## Calculation Schedule
+- **Definition:** runs marked flaky divided by all runs.
+- **Target:** under 5%.
+- **How a run is marked flaky:** after ingestion, runs are grouped by commit. If the runs for one commit within 24 hours of the first include both a success and a failure, all of them are marked flaky. This detects flakiness at the pipeline level, not per test.
 
-- **Real-time:** Dashboard queries calculate on-demand for current week
-- **Batch:** Weekly aggregation runs every Monday at midnight (configurable via `METRICS_CALCULATION_CRON`)
-- **Retention:** Keep raw data for 90 days, aggregated metrics for 1 year
+### CI success rate
 
----
+- **Definition:** runs with `conclusion = 'success'` divided by all runs.
 
-## Data Quality
+## Planned and not implemented
 
-### Required Fields
-All metrics calculations must handle missing data gracefully:
-- PRs without `firstReviewAt` are excluded from review wait time
-- Deployments without `relatedPRs` are excluded from lead time
-- CI runs without `conclusion` are treated as in-progress
+These appeared in earlier versions of this document. None of them exists in the code.
 
-### Time Zones
-All timestamps stored in UTC. Week boundaries calculated based on `WEEK_START_DAY` environment variable.
-
----
-
-## Metric Evolution
-
-This is v1.0 of the metrics definitions. As we learn what matters, we will:
-1. Add new metrics based on sprint retrospectives
-2. Deprecate metrics that don't drive action
-3. Refine targets based on historical data
-
-**Last updated:** 2025-01-08
+- Percentage of pull requests merged by Wednesday
+- Reviewer response within 24 hours
+- Blocked pull request panel
+- Counter-metric guardrails
+- Weekly batch aggregation and data retention rules. Metrics are calculated on demand from the raw tables, and nothing deletes old rows.

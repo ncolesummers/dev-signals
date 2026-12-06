@@ -11,8 +11,7 @@ export default function Home() {
             DevSignals
           </h1>
           <p className="mx-auto max-w-2xl text-xl text-zinc-600 dark:text-zinc-400">
-            Diagnose why your team ships slowly with actionable engineering
-            metrics
+            Weekly delivery metrics for teams on Azure DevOps
           </p>
         </div>
 
@@ -23,8 +22,8 @@ export default function Home() {
               DORA Metrics
             </h3>
             <p className="text-sm text-zinc-600 dark:text-zinc-400">
-              Track deployment frequency, lead time, change failure rate, and
-              MTTR
+              Deployment frequency, lead time for changes, change failure rate
+              and time to recovery
             </p>
           </div>
           <div className="rounded-lg border bg-white p-6 shadow-sm dark:bg-zinc-900">
@@ -32,16 +31,17 @@ export default function Home() {
               Flow Diagnostics
             </h3>
             <p className="text-sm text-zinc-600 dark:text-zinc-400">
-              Identify bottlenecks in PR reviews, CI/CD, and deployment
-              pipelines
+              Pull request cycle time, review wait and size, reported as medians
+              and 90th percentiles
             </p>
           </div>
           <div className="rounded-lg border bg-white p-6 shadow-sm dark:bg-zinc-900">
             <h3 className="mb-2 font-semibold text-zinc-950 dark:text-zinc-50">
-              Weekly Insights
+              Week by Week
             </h3>
             <p className="text-sm text-zinc-600 dark:text-zinc-400">
-              Real-time metrics for the current week with historical trends
+              Calculated on demand for any ISO week, with the change from the
+              week before
             </p>
           </div>
           <div className="rounded-lg border bg-white p-6 shadow-sm dark:bg-zinc-900">
@@ -49,7 +49,7 @@ export default function Home() {
               Team-Focused
             </h3>
             <p className="text-sm text-zinc-600 dark:text-zinc-400">
-              System-level diagnostics, not individual performance tracking
+              Measured per project and organization, never per person
             </p>
           </div>
         </div>
@@ -67,11 +67,6 @@ export default function Home() {
             </Button>
           </Link>
         </div>
-
-        {/* Footer */}
-        <p className="text-sm text-zinc-500 dark:text-zinc-600">
-          Built with Next.js 16, React 19, and Tailwind CSS
-        </p>
       </main>
     </div>
   );

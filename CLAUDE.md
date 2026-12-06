@@ -4,49 +4,35 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-DevSignals is an engineering metrics dashboard designed to diagnose why teams ship slowly in one-week sprints. It tracks DORA metrics and flow diagnostics to identify delivery bottlenecks at the team/system level (not individual performance).
+DevSignals is an engineering metrics dashboard for DORA and pull request flow. It ingests pull request and pipeline data from Azure DevOps into Postgres, calculates weekly metrics as medians and 90th percentiles, and serves them through a JSON API and a dashboard. Metrics are reported per project or organization, never per person.
 
-**Key Metrics Tracked**: Deployment Frequency, Lead Time for Changes, Change Failure Rate, MTTR, PR cycle time, review wait time, PR size distribution, flaky test rate, and more. All metrics use medians and p90 aggregations to remain resilient to outliers.
+`README.md` has a status table of which metrics work end to end. `METRICS_DEFINITIONS.md` has the exact rule for each metric. Keep both true when behavior changes.
 
 ## Development Commands
 
-This project uses **Bun** as the primary runtime (not npm/yarn).
+This project uses **Bun** (version pinned in `.bun-version`), not npm or yarn.
 
-### Core Commands
 ```bash
-bun dev          # Start development server (http://localhost:3000)
-bun build        # Build for production
-bun start        # Start production server
-bun lint         # Run Biome linter
-bun format       # Auto-format code with Biome
-bun test         # Run unit tests (Bun native test runner)
+bun dev                # Start development server (http://localhost:3000)
+bun run build          # Build for production
+bun start              # Start production server
+bun run lint           # Biome lint and format check
+bun run format         # Auto-format with Biome
+bun run typecheck      # TypeScript, strict mode
+bun run test           # Unit, integration and component tests with coverage
+bun run test:unit
+bun run test:integration
+bun run test:components
+bunx playwright test   # End-to-end tests (needs a running app and database)
 ```
 
-### Database Commands
 ```bash
-bun run drizzle-kit generate   # Create migration from schema changes
-bun run drizzle-kit migrate    # Apply migrations to database (local dev only)
-bun run drizzle-kit studio     # Open Drizzle Studio GUI
+bun run drizzle-kit generate   # Create a migration from schema changes
+bun run drizzle-kit migrate    # Apply migrations to the database in DATABASE_URL
+bun run drizzle-kit studio     # Open Drizzle Studio
 ```
 
-**Important**: Migrations run **automatically** in production/preview via Next.js instrumentation hook (`src/instrumentation.ts`). Manual migration commands are only needed for local development with `SKIP_MIGRATIONS=true`.
-
-### Testing Commands
-```bash
-bun test                       # Run all tests (unit + integration)
-bun test:unit                  # Run unit tests only
-bun test:integration           # Run integration tests only
-bun test --coverage            # Run tests with coverage report (60% threshold)
-bun test:watch                 # Run tests in watch mode
-bunx playwright install        # Install E2E test browsers
-bunx playwright test           # Run E2E tests
-bunx playwright test --ui      # Run E2E tests in UI mode
-```
-
-### Health Check
-```bash
-curl http://localhost:3000/api/health
-```
+Migrations are applied by GitHub Actions at deploy time, not at runtime. See "Database Migrations" below.
 
 ## Debugging & Troubleshooting with Next.js MCP
 
@@ -98,7 +84,7 @@ curl http://localhost:3000/api/health
 - **Prefer runtime over static**: Use `nextjs_runtime` before reading files or running grep/find commands
 - **Use browser automation**: For page verification, use `browser_eval` (executes real JavaScript) instead of `curl` (only fetches HTML)
 - **Query docs, don't assume**: Always use `nextjs_docs` for Next.js questions instead of relying on prior knowledge
-- **Auto-discovery works**: No need to manually specify ports—MCP auto-discovers running servers on common ports
+- **Auto-discovery works**: No need to manually specify ports. MCP auto-discovers running servers on common ports
 
 ### Troubleshooting MCP Connection
 
@@ -124,59 +110,35 @@ If MCP endpoint is not available:
 
 ## Tech Stack
 
-- **Next.js 16** (App Router) with React Compiler enabled
-- **React 19.2.0**
-- **Bun** - Modern JavaScript runtime
-- **Neon Postgres** - Serverless PostgreSQL
-- **Drizzle ORM** - Type-safe database queries
-- **Tailwind CSS v4**
-- **shadcn/ui** (New York variant)
-- **Biome** - Fast linter/formatter (replaces ESLint/Prettier)
+- **Next.js 16** (App Router) with the React Compiler enabled
+- **React 19**
+- **Bun** as runtime, package manager and test runner
+- **Postgres** (Neon in production) with **Drizzle ORM**
+- **PGlite** for integration tests
+- **Tailwind CSS v4** and **shadcn/ui** (New York variant)
+- **Biome** for linting and formatting
 
-## High-Level Architecture
+## Architecture
 
-### Data Flow
-1. **Ingestion Layer** (`lib/ingestion/`): Fetches data from Azure DevOps REST API
-2. **Calculation Layer** (`lib/metrics/`): Computes metrics from raw data
-3. **Dashboard Layer** (`app/`): Real-time on-demand calculations for current week
-4. **Batch Processing**: Weekly aggregation on Mondays (configurable via `METRICS_CALCULATION_CRON`)
+### Data flow
 
-### Ingestion Architecture (Refactored)
+1. **Ingestion** (`src/lib/ingestion/`): reads pull requests and pipeline builds from the Azure DevOps REST API and upserts them.
+2. **Calculation** (`src/lib/metrics/`): computes each metric in SQL for a date range, on demand. There is no batch aggregation.
+3. **API** (`src/app/api/`): one route per metric, keyed by ISO week, plus ingestion triggers and a deployment recording endpoint.
+4. **Dashboard** (`src/app/dashboard/`): client-rendered page that calls the API.
 
-The ingestion layer has been refactored for improved maintainability, testability, and resilience:
+### Ingestion
 
-**Separation of Concerns:**
-- **`azure-devops-client.ts`**: Shared utilities for all Azure DevOps integrations
-  - Environment validation with Zod schemas
-  - Connection management
-  - Project discovery
-  - Retry logic with exponential backoff (p-retry)
-  - Rate limiting (token bucket pattern, 200 req/min default)
-  - Request timeout protection
+- `azure-devops-client.ts`: environment validation with Zod, connection setup, project discovery. It also defines retry (`withRetry`) and rate limiting helpers, but the ingestion modules do not call them yet.
+- `transformers/`: pure functions that map API responses to table rows. `transform-pr.ts` also derives first review and approval times from comment threads.
+- `azure-devops.ts`: pull request ingestion (fetch, transform, enrich, upsert).
+- `azure-pipelines.ts`: build ingestion, followed by batch flaky run detection.
+- `types.ts`: shared result and config types.
 
-- **`types.ts`**: Shared type definitions
-  - `AzureDevOpsConfig` - Configuration interface
-  - `IngestionResult` / `CIIngestionResult` - Result types
-  - `ProjectIngestionResult` / `ProjectCIIngestionResult` - Per-project results
+Nothing ingests deployments from Azure DevOps. Rows in `deployments` come only from `POST /api/deployments`.
 
-- **`transformers/`**: Data transformation modules (pure functions)
-  - `transform-pr.ts` - PR transformation and review timestamp enrichment
-  - `transform-ci-run.ts` - CI run transformation
+Configuration:
 
-- **`azure-devops.ts`** / **`azure-pipelines.ts`**: Orchestration only
-  - Coordinate fetching, transformation, and persistence
-  - Handle pagination and batching
-  - Manage enrichment workflows
-
-**Hardening Features:**
-- **Retry Logic**: Exponential backoff with jitter (max 3 retries by default)
-  - Distinguishes retryable errors (429, 5xx, network) from non-retryable (401, 403, 404)
-- **Rate Limiting**: Token bucket pattern respects Azure DevOps 200 req/min limit
-- **Input Validation**: Zod schemas validate all environment variables on startup
-- **Configurable Timeouts**: Default 30s request timeout (configurable)
-- **Comprehensive Logging**: INFO/WARN/ERROR levels for observability
-
-**Configuration (Environment Variables):**
 ```bash
 AZURE_DEVOPS_PAT="your_pat_here"                    # Required
 AZURE_DEVOPS_ORG="your_org_name"                    # Required
@@ -186,198 +148,79 @@ AZURE_DEVOPS_MAX_RETRIES="3"                        # Optional
 AZURE_DEVOPS_RATE_LIMIT_PER_MIN="200"               # Optional
 ```
 
-### Database Schema
+### Authentication
 
-Three core tables in `src/lib/db/schema.ts`:
+- `GET /api/ingest/*` requires `Authorization: Bearer $CRON_SECRET`.
+- `POST /api/deployments` requires `Authorization: Bearer $DEPLOYMENT_API_KEY`.
+- Never weaken or bypass either check, and never add default values for these secrets outside test setup.
 
-1. **`pull_requests`**: Tracks PR lifecycle, review metrics, size metrics
-   - Key fields: createdAt, firstReviewAt, mergedAt, closedAt, additions, deletions, filesChanged
-   - Strategic indexes on repository, createdAt, state for efficient queries
+### Database
 
-2. **`ci_runs`**: Tracks CI pipeline runs, flaky tests, failures
-   - Key fields: startedAt, completedAt, conclusion, flakyTestCount, failedTests (JSONB)
-   - Indexed on repository, startedAt, conclusion
+Three tables in `src/lib/db/schema.ts`: `pull_requests`, `ci_runs` and `deployments`. Types are inferred from the schema (`$inferSelect`, `$inferInsert`).
 
-3. **`deployments`**: Tracks deployment events, failures, rollbacks
-   - Key fields: deployedAt, environment, deploymentStatus, isRollback
-   - Indexed on repository, deployedAt, environment
+`src/lib/db/client.ts` exports a single `db`. Under a test runner (see `environment.ts`) it is an in-memory PGlite database from `test-client.ts`; otherwise it connects to `DATABASE_URL`.
 
-**Database Pattern**: Singleton client exported from `src/lib/db/client.ts`. All schema definitions use Drizzle ORM with full TypeScript type inference (`$inferSelect`, `$inferInsert`).
+### Database Migrations
 
-### Database Migrations (GitHub Actions Strategy)
+Migrations run in GitHub Actions, not when the app starts, so serverless instances cannot race each other.
 
-**Architecture**: Migrations run via GitHub Actions workflows during deployment, **not at runtime**. This prevents race conditions in serverless environments.
+- `preview.yml` runs on pull requests that change the schema, migrations or migration runner. It creates a Neon branch named `preview/pr-{number}`, applies migrations to it and deploys a Vercel preview. Neon branches cost money while they exist, which is why the workflow is path filtered.
+- `production.yml` runs on merge to `main`. It applies migrations to the production database, then deploys to Vercel.
+- `cleanup.yml` deletes the Neon branch when the pull request closes.
 
-**Why GitHub Actions?**:
-- ✅ Single execution point: No race conditions (Drizzle lacks advisory locking)
-- ✅ Preview testing: Isolated Neon preview branches for safe testing
-- ✅ Atomic deployments: Failed migrations prevent deployment
-- ✅ Clear audit trail: All migrations logged in GitHub Actions
+To change the schema: edit `src/lib/db/schema.ts`, run `bun run drizzle-kit generate`, and commit the generated SQL with the schema change. `.github/MIGRATIONS.md` covers breaking changes and rollback.
 
-**The Migration Pipeline**:
+Required GitHub secrets: `NEON_API_KEY`, `NEON_PROJECT_ID`, `PRODUCTION_DATABASE_URL`, `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`.
 
-1. **Preview Workflow** (`.github/workflows/preview.yml`) - Runs on PR open/update
-   - Creates Neon preview branch (`preview/pr-{number}`)
-   - Runs `bun run drizzle-kit migrate` on preview database
-   - Runs integration tests against migrated schema
-   - Deploys to Vercel preview environment
-   - Comments on PR with preview URL and database info
-
-2. **Production Workflow** (`.github/workflows/production.yml`) - Runs on merge to `main`
-   - Runs `bun run drizzle-kit migrate` on production database
-   - Runs smoke tests to verify migration success
-   - Deploys to Vercel production
-
-3. **Cleanup Workflow** (`.github/workflows/cleanup.yml`) - Runs when PR closes
-   - Deletes Neon preview branch
-   - Vercel automatically archives preview deployments
-
-**How to Make Schema Changes**:
-
-```bash
-# 1. Update schema in src/lib/db/schema.ts
-# 2. Generate migration
-bun run drizzle-kit generate
-
-# 3. (Optional) Test locally
-bun run drizzle-kit migrate
-
-# 4. Commit and push
-git add drizzle/migrations/*.sql src/lib/db/schema.ts
-git commit -m "feat(db): add new column"
-git push
-
-# 5. Open PR → Preview workflow runs automatically
-# 6. Merge PR → Production workflow applies to production
-```
-
-**Preview → Production Promotion**:
-- Merging PR **is** the promotion trigger
-- No manual "apply migrations" step needed
-- Same migration files run on preview, then production
-- Failed migrations in either environment block deployment
-
-**Files**:
-- `.github/workflows/preview.yml` - Preview deployment with Neon branching
-- `.github/workflows/production.yml` - Production deployment
-- `.github/workflows/cleanup.yml` - Preview environment cleanup
-- `src/lib/db/migrate.ts` - Migration runner (called by workflows)
-- `src/instrumentation.ts` - OpenTelemetry setup (NOT migrations)
-- `drizzle/migrations/` - Auto-generated SQL migration files
-
-**Required GitHub Secrets**:
-- `NEON_API_KEY` - For preview branch creation
-- `NEON_PROJECT_ID` - Your Neon project ID
-- `PRODUCTION_DATABASE_URL` - Production connection string
-- `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID` - For deployment
-
-**See**: `.github/MIGRATIONS.md` for detailed migration workflow, breaking changes, rollback procedures, and troubleshooting.
-
-### Code Organization Patterns
+### Code organization
 
 ```
 src/
-├── app/                    # Next.js App Router
-│   ├── api/health/        # Health check endpoint
-│   ├── page.tsx           # Home page
-│   ├── layout.tsx         # Root layout with Geist fonts
-│   └── globals.css        # Global styles (Tailwind v4)
+├── app/
+│   ├── api/
+│   │   ├── deployments/     # POST: record a deployment (API key)
+│   │   ├── health/
+│   │   ├── ingest/          # GET: trigger ingestion (cron secret)
+│   │   └── metrics/         # GET: one route per metric
+│   ├── dashboard/           # Dashboard page
+│   ├── layout.tsx
+│   └── page.tsx             # Landing page
 ├── components/
-│   └── ui/                # shadcn/ui components (Badge, Button, Card, Table)
+│   ├── dashboard/           # MetricCard, WeekSelector and their tests
+│   └── ui/                  # shadcn/ui primitives
 ├── lib/
-│   ├── db/               # Database layer
-│   │   ├── schema.ts     # Drizzle schema definitions
-│   │   └── client.ts     # Database connection singleton
-│   ├── ingestion/        # Azure DevOps data ingestion
-│   │   ├── azure-devops-client.ts    # Shared Azure DevOps API utilities
-│   │   │                             # (config, connection, retry, rate limiting)
-│   │   ├── types.ts                  # Shared type definitions
-│   │   ├── transformers/             # Data transformation modules
-│   │   │   ├── transform-pr.ts       # PR transformation & enrichment
-│   │   │   └── transform-ci-run.ts   # CI run transformation
-│   │   ├── azure-devops.ts           # PR ingestion orchestration
-│   │   └── azure-pipelines.ts        # CI run ingestion orchestration
-│   ├── metrics/          # Metrics calculation logic
-│   └── utils.ts          # Shared utilities (cn helper)
-└── hooks/                # Custom React hooks
+│   ├── db/                  # Schema, client, PGlite test client
+│   ├── ingestion/           # Azure DevOps ingestion
+│   ├── metrics/             # Metric calculations
+│   └── utils/               # Week arithmetic
+└── __tests__/
+    ├── unit/
+    └── integration/
+e2e/                         # Playwright specs
 ```
 
-**Import Alias**: Use `@/*` for `src/*` paths (e.g., `import { db } from '@/lib/db/client'`)
+Use the `@/*` import alias for `src/*`.
 
-### Component Patterns
+## Testing
 
-- **shadcn/ui components**: Composable UI primitives with variant support via `class-variance-authority`
-- **forwardRef pattern**: All components use `React.forwardRef` for ref forwarding
-- **cn utility**: Combines `clsx` + `tailwind-merge` for conditional className merging
-  ```typescript
-  import { cn } from '@/lib/utils'
-  <div className={cn("base-class", isActive && "active-class")} />
-  ```
-
-### Type Safety
-
-- **Strict TypeScript**: `strict: true` enforced, no `any` types allowed
-- **Database types**: Exported from schema as `typeof pullRequests.$inferSelect` and `typeof pullRequests.$inferInsert`
-- **Drizzle ORM**: Full type inference for queries, no manual type definitions needed
-
-## Environment Setup
-
-Required environment variables (see `.env.example`):
-
-```bash
-DATABASE_URL="postgresql://[user]:[password]@[endpoint].neon.tech/[database]?sslmode=require"
-AZURE_DEVOPS_PAT="your_pat_here"  # Azure DevOps Personal Access Token
-AZURE_DEVOPS_ORG="your_org_name"  # Organization name (projects are autodiscovered)
-# Optional: Exclude specific projects from metrics
-# AZURE_DEVOPS_EXCLUDE_PROJECTS="archived-project,test-sandbox"
-WEEK_START_DAY="monday"
-METRICS_CALCULATION_CRON="0 0 * * 1"  # Every Monday at midnight
-NODE_ENV="development"
-```
-
-**First-Time Setup**:
-1. `bun install`
-2. Copy `.env.example` to `.env.local` and fill in values
-3. `bun run drizzle-kit generate`
-4. `bun run drizzle-kit migrate`
-5. `bun dev`
-
-## Metrics Definitions
-
-See `METRICS_DEFINITIONS.md` for precise calculation methods for all 12 metrics. Key points:
-
-- **DORA Metrics**: Deployment Frequency, Lead Time for Changes, Change Failure Rate, MTTR
-- **Flow Diagnostics**: PR cycle time, review wait time, PR size distribution, flaky test rate, etc.
-- **Aggregation**: Use medians and p90 (not averages) to handle outliers
-- **Time Zone**: All timestamps stored in UTC, displayed in user's local time
-- **Calculation Schedule**: Real-time for current week, batch processing for historical weeks
+- Unit tests must import and exercise product code. Do not re-implement logic inside a test.
+- Integration tests import `testDb` and `initializeTestSchema` from `@/lib/db/test-client` and run real SQL against PGlite.
+- Component tests use Testing Library with happy-dom, registered in `src/test-setup.ts`.
+- `bunfig.toml` enforces a 60% coverage threshold. Do not lower it.
 
 ## Code Quality Standards
 
-Enforced in CI/CD pipeline:
-
-- **Biome checks**: All code must pass `bun lint` and `bun format --check`
-- **TypeScript**: Strict mode, no type errors
-- **Test coverage**: ≥60% threshold (enforced via Bun test runner)
-- **Accessibility**: UI components must pass axe accessibility checks
+- All code passes `bun run lint` and `bun run typecheck`.
+- TypeScript strict mode, no `any`.
+- New behavior comes with tests.
+- Documentation states only what the code does. If something is partial, say so.
 
 ## Key Technical Decisions
 
-Understanding these choices helps explain architecture:
-
-- **Bun over npm**: Faster package management and test execution
-- **Biome over ESLint/Prettier**: 10-100x faster linting/formatting
-- **Drizzle over Prisma**: Lighter weight, better TypeScript inference, no code generation
-- **Neon over traditional Postgres**: Serverless, auto-scaling, built-in connection pooling, database branching for development workflows, and instant database provisioning
-- **Medians/p90 over averages**: More resilient to outliers in metrics calculations
-- **React Compiler**: Automatic memoization without manual `useMemo`/`useCallback`
-- **shadcn/ui**: Copy-paste components instead of node_modules dependency for full control
-
-## Project Management
-
-- **Project Board**: Tracked via Azure DevOps Boards (multi-project aggregation)
-- **Issue Templates**: Use structured templates in `.github/ISSUE_TEMPLATE/`
-  - `user_story.yml`: For feature work with acceptance criteria and test plan
-  - `bug_report.yml`: For bug reports
-  - Note: Repo uses GitHub for code hosting and CI; Azure DevOps for metrics tracking
-- **Labels**: type (feature/story/bug), priority (P0/P1/P2), size (S/M/L), area, status
+- **Bun**: one tool for install, run and test, and a fast test runner.
+- **Biome**: one fast tool instead of ESLint plus Prettier.
+- **Drizzle**: SQL-shaped queries with inferred types and no code generation step. The metric queries rely on raw SQL fragments such as `percentile_cont`.
+- **Neon**: serverless Postgres with database branching, used for per-PR preview databases.
+- **PGlite for tests**: real Postgres semantics, including percentile functions and JSONB, with no Docker or network.
+- **Medians and p90 over averages**: resilient to outliers.
+- **shadcn/ui**: components are copied into the repo, so they can be changed freely.
