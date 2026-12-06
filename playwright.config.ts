@@ -1,20 +1,24 @@
 import { defineConfig, devices } from "@playwright/test";
+import { DEMO_NOW, E2E_PORT } from "./e2e/demo";
 
 /**
- * Playwright E2E Test Configuration
+ * End-to-end tests run against a production build in demo mode.
  *
- * See https://playwright.dev/docs/test-configuration
+ * Demo mode uses an in-memory database seeded with synthetic data, so the
+ * suite needs no external services. It always starts its own server on a
+ * dedicated port and never reuses one that is already running, which rules
+ * out pointing the tests at a server connected to a real database.
  */
 export default defineConfig({
   testDir: "./e2e",
+  testMatch: "**/*.spec.ts",
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
-  retries: process.env.CI ? 2 : 0,
-  workers: process.env.CI ? 1 : undefined,
-  reporter: "html",
+  retries: process.env.CI ? 1 : 0,
+  reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : "list",
 
   use: {
-    baseURL: "http://localhost:3000",
+    baseURL: `http://localhost:${E2E_PORT}`,
     trace: "on-first-retry",
   },
 
@@ -26,9 +30,13 @@ export default defineConfig({
   ],
 
   webServer: {
-    command: "bun dev",
-    url: "http://localhost:3000",
-    reuseExistingServer: !process.env.CI,
-    timeout: 120000,
+    command: `bun run build && bun run start -- --port ${E2E_PORT}`,
+    url: `http://localhost:${E2E_PORT}/api/health`,
+    reuseExistingServer: false,
+    timeout: 180000,
+    env: {
+      DEMO_MODE: "true",
+      DEMO_NOW,
+    },
   },
 });

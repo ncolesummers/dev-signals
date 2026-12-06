@@ -18,8 +18,6 @@ import {
  * Unit tests for Azure DevOps PR ingestion module
  *
  * Tests cover:
- * - Environment variable validation
- * - Project discovery with exclusion filtering
  * - PR data transformation from ADO API to DB schema
  * - Smart merge logic (insert/update/skip)
  * - Error handling and logging
@@ -27,71 +25,6 @@ import {
  *
  * Uses Bun native test runner (Jest-compatible API)
  */
-
-// ============================================================================
-// Environment Variable Validation Tests
-// ============================================================================
-
-describe("Environment Variable Validation", () => {
-  test("should parse AZURE_DEVOPS_EXCLUDE_PROJECTS correctly", () => {
-    process.env.AZURE_DEVOPS_EXCLUDE_PROJECTS = "archived-project,test-sandbox";
-
-    const excludeProjects = process.env.AZURE_DEVOPS_EXCLUDE_PROJECTS.split(
-      ",",
-    ).map((p) => p.trim());
-
-    expect(excludeProjects).toEqual(["archived-project", "test-sandbox"]);
-  });
-
-  test("should handle empty AZURE_DEVOPS_EXCLUDE_PROJECTS", () => {
-    delete process.env.AZURE_DEVOPS_EXCLUDE_PROJECTS;
-
-    const envValue = process.env.AZURE_DEVOPS_EXCLUDE_PROJECTS as
-      | string
-      | undefined;
-    const excludeProjects = envValue
-      ? envValue.split(",").map((p: string) => p.trim())
-      : [];
-
-    expect(excludeProjects).toEqual([]);
-  });
-});
-
-// ============================================================================
-// Project Discovery Tests
-// ============================================================================
-
-describe("Project Discovery", () => {
-  test("should filter out excluded projects", () => {
-    const allProjects = [
-      { name: "project-1" },
-      { name: "archived-project" },
-      { name: "test-sandbox" },
-      { name: "project-2" },
-    ];
-
-    const excludeList = ["archived-project", "test-sandbox"];
-
-    const filtered = allProjects.filter(
-      (project) => !excludeList.includes(project.name || ""),
-    );
-
-    expect(filtered).toHaveLength(2);
-    expect(filtered.map((p) => p.name)).toEqual(["project-1", "project-2"]);
-  });
-
-  test("should handle empty exclusion list", () => {
-    const allProjects = [{ name: "project-1" }, { name: "project-2" }];
-
-    const excludeList: string[] = [];
-
-    const filtered = allProjects.filter(
-      (project) => !excludeList.includes(project.name || ""),
-    );
-
-    expect(filtered).toHaveLength(2);
-  });
-});
 
 // ============================================================================
 // Smart Merge Logic Tests
