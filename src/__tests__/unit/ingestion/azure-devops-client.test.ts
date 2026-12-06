@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type * as azdev from "azure-devops-node-api";
 import {
+  callApi,
+  createAzureDevOpsConnection,
+  createIngestionContext,
+  describeError,
   discoverProjects,
   getAzureDevOpsConfig,
   withRetry,
@@ -84,7 +88,8 @@ describe("discoverProjects", () => {
   function connectionWith(names: (string | undefined)[]): azdev.WebApi {
     return {
       getCoreApi: async () => ({
-        getProjects: async () => names.map((name) => ({ name })),
+        getProjects: async (_stateFilter?: unknown, top = 100, skip = 0) =>
+          names.slice(skip, skip + top).map((name) => ({ name })),
       }),
     } as unknown as azdev.WebApi;
   }
@@ -95,6 +100,14 @@ describe("discoverProjects", () => {
       [],
     );
     expect(projects.map((p) => p.name)).toEqual(["project-1", "project-2"]);
+  });
+
+  test("pages through an organization with more than 100 projects", async () => {
+    const names = Array.from({ length: 230 }, (_, i) => `project-${i + 1}`);
+
+    const projects = await discoverProjects(connectionWith(names), []);
+
+    expect(projects.map((p) => p.name)).toEqual(names);
   });
 
   test("leaves out excluded projects", async () => {
@@ -198,5 +211,145 @@ describe("withTimeout", () => {
       throw new Error("boom");
     };
     await expect(withTimeout(failing, 1000)).rejects.toThrow("boom");
+  });
+});
+
+describe("rate limiting", () => {
+  test("makes a caller wait once a minute's budget is spent", async () => {
+    // 1000 per minute is one token every 60ms once the bucket is empty.
+    // The limit is unique to this test, so it gets a fresh, full bucket.
+    const config: AzureDevOpsConfig = {
+      pat: "unit-test-token",
+      org: "unit-test-org",
+      excludeProjects: [],
+      requestTimeout: 1000,
+      maxRetries: 0,
+      rateLimitPerMinute: 999,
+    };
+    for (let i = 0; i < 999; i++) {
+      await withRetry(async () => i, config);
+    }
+
+    const before = performance.now();
+    await withRetry(async () => "late", config);
+
+    expect(performance.now() - before).toBeGreaterThanOrEqual(40);
+  });
+});
+
+describe("createAzureDevOpsConnection", () => {
+  test("targets the organization's dev.azure.com URL", async () => {
+    const connection = await createAzureDevOpsConnection(
+      "unit-test-org",
+      "unit-test-token",
+    );
+
+    expect(connection.serverUrl).toBe("https://dev.azure.com/unit-test-org");
+  });
+});
+
+describe("createIngestionContext", () => {
+  const saved: Record<string, string | undefined> = {};
+
+  beforeEach(() => {
+    for (const key of ENV_KEYS) {
+      saved[key] = process.env[key];
+      delete process.env[key];
+    }
+  });
+
+  afterEach(() => {
+    for (const key of ENV_KEYS) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+  });
+
+  test("builds config, connection and clock from the environment by default", async () => {
+    process.env.AZURE_DEVOPS_PAT = "unit-test-token";
+    process.env.AZURE_DEVOPS_ORG = "unit-test-org";
+    const before = Date.now();
+
+    const context = await createIngestionContext();
+
+    expect(context.config.org).toBe("unit-test-org");
+    expect(context.connection.serverUrl).toBe(
+      "https://dev.azure.com/unit-test-org",
+    );
+    expect(context.now.getTime()).toBeGreaterThanOrEqual(before);
+    expect(context.retryDelayMs).toBe(1000);
+  });
+
+  test("uses what the caller supplies and does not read the environment", async () => {
+    const connection = {} as azdev.WebApi;
+    const now = new Date("2026-03-12T15:00:00Z");
+    const config: AzureDevOpsConfig = {
+      pat: "unit-test-token",
+      org: "supplied-org",
+      excludeProjects: [],
+      requestTimeout: 1000,
+      maxRetries: 0,
+      rateLimitPerMinute: 200,
+    };
+
+    const context = await createIngestionContext({
+      connection,
+      now,
+      config,
+      retryDelayMs: 5,
+    });
+
+    expect(context).toEqual({ connection, now, config, retryDelayMs: 5 });
+  });
+
+  test("fails when the environment is not configured", async () => {
+    await expect(createIngestionContext()).rejects.toThrow();
+  });
+});
+
+describe("callApi", () => {
+  const context = {
+    connection: {} as azdev.WebApi,
+    now: new Date("2026-03-12T15:00:00Z"),
+    retryDelayMs: 1,
+    config: {
+      pat: "unit-test-token",
+      org: "unit-test-org",
+      excludeProjects: [],
+      requestTimeout: 20,
+      maxRetries: 1,
+      rateLimitPerMinute: 200,
+    },
+  };
+
+  test("retries a call that timed out", async () => {
+    let calls = 0;
+    const result = await callApi(context, "slow then fast", async () => {
+      calls++;
+      if (calls === 1) await new Promise((resolve) => setTimeout(resolve, 80));
+      return "ok";
+    });
+
+    expect(result).toBe("ok");
+    expect(calls).toBe(2);
+  });
+
+  test("names the operation when every attempt times out", async () => {
+    const never = () => new Promise<string>(() => {});
+
+    await expect(callApi(context, "list widgets", never)).rejects.toThrow(
+      "list widgets timed out after 20ms",
+    );
+  });
+});
+
+describe("describeError", () => {
+  test("returns an Error's message", () => {
+    expect(describeError(new Error("403 Forbidden"))).toBe("403 Forbidden");
+  });
+
+  test("stringifies anything else", () => {
+    expect(describeError("plain")).toBe("plain");
+    expect(describeError(42)).toBe("42");
   });
 });

@@ -130,11 +130,11 @@ If MCP endpoint is not available:
 
 ### Ingestion
 
-- `azure-devops-client.ts`: environment validation with Zod, connection setup, project discovery. It also defines retry (`withRetry`) and rate limiting helpers, but the ingestion modules do not call them yet.
+- `azure-devops-client.ts`: environment validation with Zod, connection setup, project discovery, and `callApi`, which every Azure DevOps call goes through for rate limiting, a timeout and retries. `createIngestionContext` builds the config, connection and clock for a run; tests pass their own.
 - `transformers/`: pure functions that map API responses to table rows. `transform-pr.ts` also derives first review and approval times from comment threads.
 - `azure-devops.ts`: pull request ingestion (fetch, transform, enrich, upsert).
-- `azure-pipelines.ts`: build ingestion.
-- `flaky-detection.ts`: batch job that marks flaky runs after builds are stored.
+- `azure-pipelines.ts`: build ingestion. Pages by queue time, because the SDK does not expose the REST API's continuation token.
+- `flaky-detection.ts`: one SQL statement that marks flaky runs after builds are stored.
 - `types.ts`: shared result and config types.
 
 Nothing ingests deployments from Azure DevOps. Rows in `deployments` come only from `POST /api/deployments`.
@@ -223,6 +223,7 @@ Use the `@/*` import alias for `src/*`.
 ## Testing
 
 - Unit tests must import and exercise product code. Do not re-implement logic inside a test.
+- Ingestion tests pass `fakeConnection` from `src/__tests__/helpers/fake-azure-devops.ts` to `ingestPullRequests` or `ingestCIRuns` and assert on the rows in PGlite. The fake must behave like the SDK does at runtime, not like its type declarations: check `node_modules/azure-devops-node-api/*.js` before relying on a parameter or a returned field.
 - Integration tests import `testDb` and `initializeTestSchema` from `@/lib/db/test-client` and run real SQL against PGlite.
 - Component tests use Testing Library with happy-dom, registered in `src/test-setup.ts`.
 - `bunfig.toml` enforces a 60% coverage threshold. Do not lower it.

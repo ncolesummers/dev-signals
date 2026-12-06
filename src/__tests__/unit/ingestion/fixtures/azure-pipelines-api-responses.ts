@@ -30,15 +30,14 @@ export function createBuild(overrides?: Partial<Build>): Build {
     result: 2, // Succeeded
     sourceBranch: "refs/heads/main",
     sourceVersion: faker.git.commitSha(),
+    queueTime: startTime,
     startTime,
     finishTime,
-    definition: {
-      id: faker.number.int({ min: 1, max: 100 }),
-      name: `${faker.word.noun()}-pipeline`,
-    },
+    // Fixed, so the builds in one scenario are runs of the same pipeline
+    definition: { id: 1, name: "ci-pipeline" },
     repository: {
-      id: faker.string.uuid(),
-      name: `${faker.word.noun()}-repo`,
+      id: "00000000-0000-4000-8000-000000000001",
+      name: "sample-repo",
       type: "TfsGit",
     },
     ...overrides,

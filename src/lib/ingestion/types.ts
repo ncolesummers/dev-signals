@@ -4,7 +4,7 @@
  * This module contains common types used across PR and CI run ingestion modules.
  */
 
-import type { TeamProjectReference } from "azure-devops-node-api/interfaces/CoreInterfaces";
+import type { WebApi } from "azure-devops-node-api";
 
 // ============================================================================
 // Configuration Types
@@ -28,6 +28,22 @@ export interface AzureDevOpsConfig {
   rateLimitPerMinute: number;
 }
 
+/**
+ * Everything an ingestion run depends on from outside the database
+ */
+export interface IngestionContext {
+  config: AzureDevOpsConfig;
+  /** Azure DevOps API connection. Tests supply a fake. */
+  connection: WebApi;
+  /** The run's current time. History is fetched for the 90 days before it. */
+  now: Date;
+  /** First retry backoff in milliseconds */
+  retryDelayMs: number;
+}
+
+/** How far back ingestion looks */
+export const INGESTION_WINDOW_DAYS = 90;
+
 // ============================================================================
 // Ingestion Result Types
 // ============================================================================
@@ -40,8 +56,8 @@ export interface IngestionError {
   project?: string;
   /** Human-readable error message */
   message: string;
-  /** Original error object (optional) */
-  error?: unknown;
+  /** Message from the underlying error, if there was one */
+  error?: string;
 }
 
 /**
@@ -75,22 +91,6 @@ export interface IngestionResult extends BaseIngestionResult {
 }
 
 /**
- * Step metric for WDK-compatible tracking
- */
-export interface StepMetric {
-  /** Name of the step */
-  stepName: string;
-  /** Start timestamp (Unix ms) */
-  startTime: number;
-  /** Duration in milliseconds */
-  duration: number;
-  /** Step completion status */
-  status: "success" | "error" | "timeout" | "skipped";
-  /** Additional metadata */
-  metadata?: Record<string, unknown>;
-}
-
-/**
  * Result of CI run ingestion operation
  */
 export interface CIIngestionResult extends BaseIngestionResult {
@@ -100,8 +100,6 @@ export interface CIIngestionResult extends BaseIngestionResult {
   runsUpdated: number;
   /** Number of runs identified as flaky */
   flakyRunsDetected: number;
-  /** Step-by-step metrics for performance tracking */
-  metrics?: StepMetric[];
 }
 
 /**
@@ -138,22 +136,4 @@ export interface ProjectCIIngestionResult {
   runsUpdated: number;
   /** Errors encountered during project ingestion */
   errors: IngestionError[];
-}
-
-// ============================================================================
-// Azure DevOps API Types
-// ============================================================================
-
-/**
- * Re-export commonly used Azure DevOps types for convenience
- */
-export type { TeamProjectReference };
-
-/**
- * Type guard to check if a value is a valid project reference
- */
-export function isValidProject(
-  project: TeamProjectReference | undefined,
-): project is TeamProjectReference {
-  return project !== undefined && typeof project.name === "string";
 }
