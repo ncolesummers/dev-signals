@@ -5,12 +5,15 @@
  * Includes review timestamp enrichment logic.
  */
 
-import type * as azdev from "azure-devops-node-api";
-import type {
-  GitPullRequest,
-  GitPullRequestCommentThread,
-  IdentityRefWithVote,
+import type { IdentityRef } from "azure-devops-node-api/interfaces/common/VSSInterfaces";
+import {
+  CommentType,
+  type GitPullRequest,
+  type GitPullRequestCommentThread,
+  type IdentityRefWithVote,
 } from "azure-devops-node-api/interfaces/GitInterfaces";
+import { callApi } from "../azure-devops-client";
+import type { IngestionContext } from "../types";
 
 // ============================================================================
 // Type Definitions
@@ -54,43 +57,93 @@ export interface ReviewTimestamps {
 // Review Timestamp Calculation
 // ============================================================================
 
+const VOTE_APPROVED = 10;
+
+/**
+ * Reads the vote recorded by a system "vote update" thread.
+ *
+ * When a reviewer votes, Azure DevOps adds a system thread whose properties
+ * carry the vote. The property bag is untyped in the SDK, so this reads it
+ * defensively and returns null for anything that is not a vote thread.
+ */
+function voteOf(thread: GitPullRequestCommentThread): number | null {
+  const properties = thread.properties as
+    | Record<string, { $value?: unknown } | undefined>
+    | undefined;
+  if (properties?.CodeReviewThreadType?.$value !== "VoteUpdate") return null;
+
+  const vote = Number(properties.CodeReviewVoteResult?.$value);
+  return Number.isFinite(vote) ? vote : null;
+}
+
+/**
+ * The time of the first comment in a thread written by a person other than
+ * the pull request's author, or null if there is none.
+ */
+function firstReviewerCommentAt(
+  thread: GitPullRequestCommentThread,
+  author?: IdentityRef,
+): Date | null {
+  const times = (thread.comments ?? [])
+    .filter(
+      (comment) =>
+        !comment.isDeleted &&
+        comment.commentType !== CommentType.System &&
+        !(author?.id && comment.author?.id === author.id),
+    )
+    .map((comment) => comment.publishedDate ?? thread.publishedDate)
+    .filter((time): time is Date => time !== undefined);
+
+  return earliest(times);
+}
+
+function earliest(times: Date[]): Date | null {
+  if (times.length === 0) return null;
+  return times.reduce((min, time) => (time < min ? time : min));
+}
+
 /**
  * Calculate first review timestamp from PR comment threads
  *
- * Returns the earliest publishedDate from non-deleted threads with comments.
+ * A review is the first thing a reviewer does: a comment from someone other
+ * than the author, or a vote. System messages (reviewer added, policy
+ * status, new push) and the author's own comments do not count, because
+ * they would make the wait look shorter than it was.
  *
  * @param threads - Array of PR comment threads
+ * @param author - The pull request's author. When omitted, comments from
+ *   anyone count.
  * @returns Earliest review timestamp or null if no reviews found
  */
 export function calculateFirstReviewAt(
   threads: GitPullRequestCommentThread[],
+  author?: IdentityRef,
 ): Date | null {
-  const validThreads = threads
-    .filter((thread) => {
-      // Filter out deleted threads
-      if (thread.isDeleted) return false;
+  const times: Date[] = [];
 
-      // Filter out threads with no comments
-      if (!thread.comments || thread.comments.length === 0) return false;
+  for (const thread of threads) {
+    if (thread.isDeleted) continue;
 
-      // Must have a published date
-      if (!thread.publishedDate) return false;
+    const vote = voteOf(thread);
+    if (vote !== null) {
+      // A vote of 0 is a reset, not a review
+      if (vote !== 0 && thread.publishedDate) times.push(thread.publishedDate);
+      continue;
+    }
 
-      return true;
-    })
-    .map((thread) => thread.publishedDate as Date)
-    .sort((a, b) => a.getTime() - b.getTime());
+    const commentAt = firstReviewerCommentAt(thread, author);
+    if (commentAt) times.push(commentAt);
+  }
 
-  return validThreads.length > 0 ? validThreads[0] : null;
+  return earliest(times);
 }
 
 /**
  * Calculate approval timestamp from PR reviewers and threads
  *
- * Infers approval timestamp by matching approver identity to thread authors.
- *
- * Note: Azure DevOps API doesn't expose explicit vote timestamps, so we approximate
- * by finding the earliest thread created by a reviewer who has vote=10 (approved).
+ * Uses the time of the earliest approving vote when the threads include vote
+ * updates. Otherwise it falls back to an approximation: the earliest comment
+ * thread that a reviewer who currently has an approving vote took part in.
  *
  * @param reviewers - Array of PR reviewers with votes
  * @param threads - Array of PR comment threads
@@ -100,102 +153,72 @@ export function calculateApprovedAt(
   reviewers: IdentityRefWithVote[],
   threads: GitPullRequestCommentThread[],
 ): Date | null {
-  // Find approvers (vote = 10)
-  const approvers = reviewers.filter((r) => r.vote === 10);
+  const approvers = reviewers.filter((r) => r.vote === VOTE_APPROVED);
+  if (approvers.length === 0) return null;
 
-  if (approvers.length === 0) {
-    return null;
-  }
+  const liveThreads = threads.filter((thread) => !thread.isDeleted);
 
-  // Find threads created by approvers
-  const approverThreads: Date[] = [];
+  const approvalVotes = liveThreads
+    .filter((thread) => voteOf(thread) === VOTE_APPROVED)
+    .map((thread) => thread.publishedDate)
+    .filter((time): time is Date => time !== undefined);
+  if (approvalVotes.length > 0) return earliest(approvalVotes);
 
-  for (const approver of approvers) {
-    for (const thread of threads) {
-      // Skip deleted threads or threads without comments
-      if (
-        thread.isDeleted ||
-        !thread.comments ||
-        thread.comments.length === 0
-      ) {
-        continue;
-      }
+  const approverThreads = liveThreads
+    .filter(
+      (thread) =>
+        voteOf(thread) === null &&
+        thread.publishedDate !== undefined &&
+        (thread.comments ?? []).some((comment) =>
+          approvers.some(
+            (approver) =>
+              comment.author !== undefined &&
+              ((approver.id !== undefined &&
+                comment.author.id === approver.id) ||
+                (approver.uniqueName !== undefined &&
+                  comment.author.uniqueName === approver.uniqueName) ||
+                (approver.displayName !== undefined &&
+                  comment.author.displayName === approver.displayName)),
+          ),
+        ),
+    )
+    .map((thread) => thread.publishedDate as Date);
 
-      // Check if any comment in this thread is from the approver
-      const hasApproverComment = thread.comments.some((comment) => {
-        if (!comment.author) return false;
-
-        // Match by display name or unique name
-        return (
-          comment.author.displayName === approver.displayName ||
-          comment.author.uniqueName === approver.uniqueName ||
-          comment.author.id === approver.id
-        );
-      });
-
-      if (hasApproverComment && thread.publishedDate) {
-        approverThreads.push(thread.publishedDate);
-      }
-    }
-  }
-
-  // Return earliest thread from an approver
-  if (approverThreads.length === 0) {
-    return null;
-  }
-
-  return approverThreads.sort((a, b) => a.getTime() - b.getTime())[0];
+  return earliest(approverThreads);
 }
 
 /**
- * Enrich PR with review timestamps by querying Azure DevOps APIs
+ * Fetch a pull request's threads and reviewers and derive its review
+ * timestamps.
  *
- * Fetches comment threads and reviewers to calculate firstReviewAt and approvedAt.
- *
- * @param connection - Azure DevOps WebApi connection
- * @param pr - Pull request to enrich
- * @param projectName - Name of the project containing the PR
- * @returns Review timestamps (may be null if not available)
+ * @throws If either API call fails after retries. The caller decides
+ *   whether to store the pull request without review timestamps.
  */
 export async function enrichPRReviewTimestamps(
-  connection: azdev.WebApi,
+  context: IngestionContext,
   pr: GitPullRequest,
   projectName: string,
 ): Promise<ReviewTimestamps> {
-  try {
-    // Validate required fields
-    if (!pr.repository?.id || !pr.pullRequestId) {
-      console.warn(
-        `[Enrichment] Missing repository ID or PR ID for PR ${pr.pullRequestId}`,
-      );
-      return { firstReviewAt: null, approvedAt: null };
-    }
-
-    const gitApi = await connection.getGitApi();
-
-    // Fetch threads and reviewers in parallel
-    const [threads, reviewers] = await Promise.all([
-      gitApi.getThreads(pr.repository.id, pr.pullRequestId, projectName),
-      gitApi.getPullRequestReviewers(
-        pr.repository.id,
-        pr.pullRequestId,
-        projectName,
-      ),
-    ]);
-
-    // Calculate timestamps
-    const firstReviewAt = calculateFirstReviewAt(threads);
-    const approvedAt = calculateApprovedAt(reviewers, threads);
-
-    return { firstReviewAt, approvedAt };
-  } catch (error) {
-    // Log error but don't throw - gracefully handle enrichment failures
-    console.warn(
-      `[Enrichment] Failed to enrich PR ${pr.pullRequestId} in ${projectName}:`,
-      error instanceof Error ? error.message : error,
-    );
+  const repoId = pr.repository?.id;
+  const prId = pr.pullRequestId;
+  if (!repoId || !prId) {
     return { firstReviewAt: null, approvedAt: null };
   }
+
+  const gitApi = await context.connection.getGitApi();
+  const [threads, reviewers] = await Promise.all([
+    callApi(context, `list threads for pull request ${prId}`, () =>
+      gitApi.getThreads(repoId, prId, projectName),
+    ),
+    callApi(context, `list reviewers for pull request ${prId}`, () =>
+      gitApi.getPullRequestReviewers(repoId, prId, projectName),
+    ),
+  ]);
+
+  return {
+    firstReviewAt: calculateFirstReviewAt(threads, pr.createdBy),
+    approvedAt: calculateApprovedAt(reviewers, threads),
+  };
 }
 
 // ============================================================================

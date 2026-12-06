@@ -38,6 +38,20 @@ export interface TransformedCIRun {
 // ============================================================================
 
 /**
+ * The pull request a build validated, or null for any other build.
+ *
+ * Pull request builds run on the ref `refs/pull/<number>/merge`, and the
+ * trigger info repeats the number.
+ */
+export function pullRequestNumberOf(build: Build): number | null {
+  const fromTrigger = Number(build.triggerInfo?.["pr.number"]);
+  if (Number.isInteger(fromTrigger) && fromTrigger > 0) return fromTrigger;
+
+  const fromRef = build.sourceBranch?.match(/^refs\/pull\/(\d+)\/merge$/);
+  return fromRef ? Number(fromRef[1]) : null;
+}
+
+/**
  * Transform Azure Pipelines Build into database schema format
  *
  * Maps Azure Pipelines Build object to the database ci_runs table schema.
@@ -74,8 +88,7 @@ export function transformCIRun(
   // Extract commit SHA
   const commitSha = build.sourceVersion || null;
 
-  // PR number is not directly available in Build API - will be enriched separately
-  const prNumber = null;
+  const prNumber = pullRequestNumberOf(build);
 
   // Map Build status to our schema
   // BuildStatus: None=0, InProgress=1, Completed=2, Cancelling=4, Postponed=8, NotStarted=32, All=47
@@ -102,7 +115,8 @@ export function transformCIRun(
   }
 
   // Extract timestamps
-  const startedAt = build.startTime ? new Date(build.startTime) : new Date();
+  // A build that is still queued has no start time yet
+  const startedAt = new Date(build.startTime ?? build.queueTime ?? Date.now());
   const completedAt = build.finishTime ? new Date(build.finishTime) : null;
 
   // Failure reason (not available in basic API, could be enriched from logs)

@@ -1,0 +1,442 @@
+import { beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import {
+  type GitPullRequest,
+  type GitPullRequestSearchCriteria,
+  PullRequestStatus,
+  PullRequestTimeRangeType,
+} from "azure-devops-node-api/interfaces/GitInterfaces";
+import { pullRequests } from "@/lib/db/schema";
+import { testDb as db, initializeTestSchema } from "@/lib/db/test-client";
+import { ingestPullRequests } from "@/lib/ingestion/azure-devops";
+import {
+  type FakeOrganization,
+  fakeConnection,
+  TEST_CONFIG,
+} from "../../helpers/fake-azure-devops";
+import {
+  createApprover,
+  createComment,
+  createThread,
+} from "../../unit/ingestion/fixtures/azure-devops-api-responses";
+
+// Runs the real pull request ingestion against a fake Azure DevOps
+// connection and a PGlite database.
+
+const NOW = new Date("2026-03-12T15:00:00Z");
+const HOUR = 60 * 60 * 1000;
+const REPO_ID = "repo-1";
+const AUTHOR = { id: "author-1", displayName: "Test Author" };
+
+function hoursAgo(hours: number) {
+  return new Date(NOW.getTime() - hours * HOUR);
+}
+
+function pullRequest(
+  id: number,
+  overrides: Partial<GitPullRequest> = {},
+): GitPullRequest {
+  return {
+    pullRequestId: id,
+    title: `Change ${id}`,
+    status: PullRequestStatus.Active,
+    creationDate: hoursAgo(48),
+    createdBy: AUTHOR,
+    repository: { id: REPO_ID, name: "service" },
+    sourceRefName: `refs/heads/change-${id}`,
+    targetRefName: "refs/heads/main",
+    isDraft: false,
+    ...overrides,
+  };
+}
+
+function organization(
+  prs: GitPullRequest[],
+  extra: Partial<FakeOrganization> = {},
+): FakeOrganization {
+  return {
+    projects: [
+      {
+        name: "project-a",
+        repos: [{ id: REPO_ID, name: "service", pullRequests: prs }],
+      },
+    ],
+    ...extra,
+  };
+}
+
+function ingest(org: FakeOrganization, config = TEST_CONFIG) {
+  const fake = fakeConnection(org);
+  const run = () =>
+    ingestPullRequests({
+      connection: fake.connection,
+      config,
+      now: NOW,
+      retryDelayMs: 1,
+    });
+  return { ...fake, run };
+}
+
+describe("ingestPullRequests", () => {
+  beforeAll(async () => {
+    await initializeTestSchema();
+  });
+
+  beforeEach(async () => {
+    await db.delete(pullRequests);
+  });
+
+  test("stores pull requests from every repository of every project", async () => {
+    const { run } = ingest({
+      projects: [
+        {
+          name: "project-a",
+          repos: [
+            { id: "r1", name: "api", pullRequests: [pullRequest(1)] },
+            { id: "r2", name: "web", pullRequests: [pullRequest(2)] },
+          ],
+        },
+        {
+          name: "project-b",
+          repos: [{ id: "r3", name: "jobs", pullRequests: [pullRequest(3)] }],
+        },
+      ],
+    });
+
+    const result = await run();
+
+    expect(result).toEqual({
+      success: true,
+      projectsProcessed: 2,
+      prsIngested: 3,
+      prsUpdated: 0,
+      prsEnriched: 0,
+      prsWithReviews: 0,
+      prsWithApprovals: 0,
+      enrichmentErrors: 0,
+      errors: [],
+    });
+    const rows = await db.select().from(pullRequests);
+    expect(
+      rows
+        .map((row) => `${row.orgName}/${row.projectName}#${row.prNumber}`)
+        .sort(),
+    ).toEqual([
+      "test-org/project-a#1",
+      "test-org/project-a#2",
+      "test-org/project-b#3",
+    ]);
+  });
+
+  test("pages through a repository with more than one page of pull requests", async () => {
+    const prs = Array.from({ length: 205 }, (_, i) => pullRequest(i + 1));
+    const { run, callsTo } = ingest(organization(prs));
+
+    const result = await run();
+
+    expect(result.prsIngested).toBe(205);
+    expect(await db.$count(pullRequests)).toBe(205);
+    // Positional arguments 4 and 5 of getPullRequests are skip and top
+    expect(callsTo("getPullRequests").map((call) => call.args[4])).toEqual([
+      0, 100, 200,
+    ]);
+    expect(callsTo("getPullRequests").map((call) => call.args[5])).toEqual([
+      100, 100, 100,
+    ]);
+  });
+
+  test("asks for pull requests in any state created in the last 90 days", async () => {
+    const { run, callsTo } = ingest(organization([pullRequest(1)]));
+
+    await run();
+
+    const criteria = callsTo("getPullRequests")[0]
+      .args[1] as GitPullRequestSearchCriteria;
+    expect(criteria).toEqual({
+      status: PullRequestStatus.All,
+      minTime: new Date("2025-12-12T15:00:00Z"),
+      queryTimeRangeType: PullRequestTimeRangeType.Created,
+    });
+  });
+
+  test("derives first review and approval times from threads and reviewers", async () => {
+    const approver = createApprover();
+    const reviewedAt = hoursAgo(40);
+    const { run } = ingest(
+      organization([pullRequest(1)], {
+        threads: {
+          1: [
+            createThread({
+              publishedDate: reviewedAt,
+              comments: [
+                createComment({ publishedDate: reviewedAt, author: approver }),
+              ],
+            }),
+          ],
+        },
+        reviewers: { 1: [approver] },
+      }),
+    );
+
+    const result = await run();
+
+    expect(result.prsEnriched).toBe(1);
+    expect(result.prsWithReviews).toBe(1);
+    expect(result.prsWithApprovals).toBe(1);
+    const [row] = await db.select().from(pullRequests);
+    expect(row.firstReviewAt).toEqual(reviewedAt);
+    expect(row.approvedAt).toEqual(reviewedAt);
+  });
+
+  test("does not count the author's own comment as a review", async () => {
+    const { run } = ingest(
+      organization([pullRequest(1)], {
+        threads: {
+          1: [
+            createThread({
+              comments: [createComment({ author: AUTHOR })],
+            }),
+          ],
+        },
+      }),
+    );
+
+    const result = await run();
+
+    expect(result.prsWithReviews).toBe(0);
+    const [row] = await db.select().from(pullRequests);
+    expect(row.firstReviewAt).toBeNull();
+  });
+
+  test("writes nothing when run again over the same pull requests", async () => {
+    const { run } = ingest(organization([pullRequest(1), pullRequest(2)]));
+
+    await run();
+    const second = await run();
+
+    expect(second.prsIngested).toBe(0);
+    expect(second.prsUpdated).toBe(0);
+    expect(await db.$count(pullRequests)).toBe(2);
+  });
+
+  test("updates a pull request that has been merged since it was stored", async () => {
+    await ingest(organization([pullRequest(1)])).run();
+
+    const mergedAt = hoursAgo(2);
+    const result = await ingest(
+      organization([
+        pullRequest(1, {
+          status: PullRequestStatus.Completed,
+          closedDate: mergedAt,
+        }),
+      ]),
+    ).run();
+
+    expect(result.prsIngested).toBe(0);
+    expect(result.prsUpdated).toBe(1);
+    const [row] = await db.select().from(pullRequests);
+    expect(row.state).toBe("merged");
+    expect(row.mergedAt).toEqual(mergedAt);
+  });
+
+  test("updates a stored pull request when its first review arrives", async () => {
+    await ingest(organization([pullRequest(1)])).run();
+
+    const reviewedAt = hoursAgo(1);
+    const result = await ingest(
+      organization([pullRequest(1)], {
+        threads: {
+          1: [
+            createThread({
+              publishedDate: reviewedAt,
+              comments: [createComment({ publishedDate: reviewedAt })],
+            }),
+          ],
+        },
+      }),
+    ).run();
+
+    expect(result.prsUpdated).toBe(1);
+    const [row] = await db.select().from(pullRequests);
+    expect(row.firstReviewAt).toEqual(reviewedAt);
+  });
+
+  test("stores a pull request without review times when its threads cannot be read", async () => {
+    const { run } = ingest(
+      organization([pullRequest(1), pullRequest(2)], {
+        beforeCall: ({ method, args }) => {
+          if (method === "getThreads" && args[1] === 2) {
+            throw new Error("404 Not Found");
+          }
+        },
+      }),
+    );
+
+    const result = await run();
+
+    expect(result.prsIngested).toBe(2);
+    expect(result.enrichmentErrors).toBe(1);
+    expect(await db.$count(pullRequests)).toBe(2);
+  });
+
+  test("retries a listing that fails with a server error", async () => {
+    let failures = 2;
+    const { run, callsTo } = ingest(
+      organization([pullRequest(1)], {
+        beforeCall: ({ method }) => {
+          if (method === "getPullRequests" && failures-- > 0) {
+            throw new Error("502 Bad Gateway");
+          }
+        },
+      }),
+    );
+
+    const result = await run();
+
+    expect(result.success).toBe(true);
+    expect(result.prsIngested).toBe(1);
+    expect(callsTo("getPullRequests")).toHaveLength(3);
+  });
+
+  test("reports a repository it cannot read and still ingests the others", async () => {
+    const { run } = ingest({
+      projects: [
+        {
+          name: "project-a",
+          repos: [
+            { id: "r1", name: "api", pullRequests: [pullRequest(1)] },
+            { id: "r2", name: "locked", pullRequests: [pullRequest(2)] },
+          ],
+        },
+      ],
+      beforeCall: ({ method, args }) => {
+        if (method === "getPullRequests" && args[0] === "r2") {
+          throw new Error("403 Forbidden");
+        }
+      },
+    });
+
+    const result = await run();
+
+    expect(result.success).toBe(false);
+    expect(result.prsIngested).toBe(1);
+    expect(result.errors).toEqual([
+      {
+        project: "project-a",
+        message: "Failed to fetch pull requests for repository locked",
+        error: "403 Forbidden",
+      },
+    ]);
+  });
+
+  test("reports a project whose repositories cannot be listed and still ingests the others", async () => {
+    const { run } = ingest({
+      projects: [
+        { name: "locked", repos: [] },
+        {
+          name: "project-b",
+          repos: [{ id: "r3", name: "jobs", pullRequests: [pullRequest(3)] }],
+        },
+      ],
+      beforeCall: ({ method, args }) => {
+        if (method === "getRepositories" && args[0] === "locked") {
+          throw new Error("403 Forbidden");
+        }
+      },
+    });
+
+    const result = await run();
+
+    expect(result.success).toBe(false);
+    expect(result.prsIngested).toBe(1);
+    expect(result.errors).toEqual([
+      {
+        project: "locked",
+        message: "Failed to fetch pull requests for project locked",
+        error: "403 Forbidden",
+      },
+    ]);
+  });
+
+  test("reports a pull request it cannot store and keeps the rest", async () => {
+    const { run } = ingest(
+      organization([
+        pullRequest(1),
+        pullRequest(2, { creationDate: new Date("not a date") }),
+        pullRequest(3),
+      ]),
+    );
+
+    const result = await run();
+
+    expect(result.success).toBe(false);
+    expect(result.prsIngested).toBe(2);
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]).toMatchObject({
+      project: "project-a",
+      message: "Failed to process pull request 2",
+    });
+  });
+
+  test("skips a repository that has no id", async () => {
+    const { run, callsTo } = ingest({
+      projects: [
+        {
+          name: "project-a",
+          repos: [{ name: "broken", pullRequests: [pullRequest(1)] }],
+        },
+      ],
+    });
+
+    const result = await run();
+
+    expect(result.success).toBe(true);
+    expect(result.prsIngested).toBe(0);
+    expect(callsTo("getPullRequests")).toHaveLength(0);
+  });
+
+  test("skips excluded projects without calling the API for them", async () => {
+    const { run, callsTo } = ingest(
+      {
+        projects: [
+          {
+            name: "project-a",
+            repos: [{ id: "r1", name: "api", pullRequests: [pullRequest(1)] }],
+          },
+          {
+            name: "archived",
+            repos: [{ id: "r2", name: "old", pullRequests: [pullRequest(2)] }],
+          },
+        ],
+      },
+      { ...TEST_CONFIG, excludeProjects: ["archived"] },
+    );
+
+    const result = await run();
+
+    expect(result.projectsProcessed).toBe(1);
+    expect(callsTo("getRepositories").map((call) => call.args[0])).toEqual([
+      "project-a",
+    ]);
+  });
+
+  test("reports failure when the project list cannot be read", async () => {
+    const { run } = ingest(
+      organization([pullRequest(1)], {
+        beforeCall: ({ method }) => {
+          if (method === "getProjects") throw new Error("401 Unauthorized");
+        },
+      }),
+    );
+
+    const result = await run();
+
+    expect(result.success).toBe(false);
+    expect(result.errors).toEqual([
+      {
+        message: "Pull request ingestion could not start",
+        error: "401 Unauthorized",
+      },
+    ]);
+    expect(await db.$count(pullRequests)).toBe(0);
+  });
+});

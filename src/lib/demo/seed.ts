@@ -72,7 +72,7 @@ export async function loadDataset(
   const prRows = dataset.pullRequests.map(
     ({ projectName, pr, threads, reviewers }) => ({
       ...transformPullRequest(pr, projectName, dataset.org),
-      firstReviewAt: calculateFirstReviewAt(threads),
+      firstReviewAt: calculateFirstReviewAt(threads, pr.createdBy),
       approvedAt: calculateApprovedAt(reviewers, threads),
     }),
   );

@@ -50,7 +50,8 @@ These read the `pull_requests` table. Draft pull requests are excluded, and a pu
 
 - **Definition:** p50 and p90 of `first_review_at - created_at` over pull requests that have a first review time.
 - **Target:** median under 2 hours, p90 under 8 hours.
-- **How first review is found:** the publish time of the earliest comment thread on the pull request that is not deleted and has at least one comment.
+- **How first review is found:** the earliest of a comment by someone other than the pull request's author, or a reviewer's vote. System messages (a reviewer being added, a policy update, a new push), the author's own comments, deleted comments and vote resets do not count.
+- **How approval is found:** the time of the earliest approving vote, provided a reviewer still holds an approving vote. If the threads contain no vote records, it falls back to the earliest comment thread an approving reviewer took part in, which is an approximation.
 
 ### PR size distribution
 
@@ -75,7 +76,7 @@ These read the `ci_runs` table and are available as library functions in `src/li
 
 - **Definition:** runs marked flaky divided by all runs.
 - **Target:** under 5%.
-- **How a run is marked flaky:** after ingestion, runs are grouped by commit. If the runs for one commit within 24 hours of the first include both a success and a failure, all of them are marked flaky. This detects flakiness at the pipeline level, not per test.
+- **How a run is marked flaky:** after ingestion, runs are grouped by project, pipeline and commit. If the runs in one group that started within 24 hours of the first include both a success and a failure, all of them are marked flaky: the code did not change between the two outcomes. This detects flakiness at the pipeline level, not per test. A failed build that is re-run in place keeps its build id in Azure DevOps and is not detected.
 
 ### CI success rate
 

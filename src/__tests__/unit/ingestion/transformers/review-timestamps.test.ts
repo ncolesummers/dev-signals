@@ -1,9 +1,12 @@
 import { describe, expect, test } from "bun:test";
+import { CommentType } from "azure-devops-node-api/interfaces/GitInterfaces";
 import {
   calculateApprovedAt,
   calculateFirstReviewAt,
 } from "@/lib/ingestion/transformers/transform-pr";
 import {
+  createApprover,
+  createComment,
   createPRWithApprovalButNoComment,
   createPRWithCommentsButNoApproval,
   createPRWithDeletedThreads,
@@ -12,140 +15,12 @@ import {
   createPRWithNoReviews,
   createPRWithRejection,
   createPRWithSingleReview,
-} from "./fixtures/azure-devops-api-responses";
+  createRejecter,
+  createThread,
+} from "../fixtures/azure-devops-api-responses";
 
-/**
- * Unit tests for Azure DevOps PR ingestion module
- *
- * Tests cover:
- * - PR data transformation from ADO API to DB schema
- * - Smart merge logic (insert/update/skip)
- * - Error handling and logging
- * - PR review timestamp enrichment (US2.1b)
- *
- * Uses Bun native test runner (Jest-compatible API)
- */
-
-// ============================================================================
-// Smart Merge Logic Tests
-// ============================================================================
-
-describe("Smart Merge Logic", () => {
-  test("should determine insert action when PR does not exist", () => {
-    const existingPRs: Array<{ updatedAt: Date }> = [];
-
-    const shouldUpdate = existingPRs.length === 0;
-
-    expect(shouldUpdate).toBe(true);
-  });
-
-  test("should determine update action when new data is newer", () => {
-    const existingPR = {
-      updatedAt: new Date("2025-01-01T10:00:00Z"),
-    };
-    const newPRUpdatedAt = new Date("2025-01-02T15:00:00Z");
-
-    const shouldUpdate = newPRUpdatedAt > existingPR.updatedAt;
-
-    expect(shouldUpdate).toBe(true);
-  });
-
-  test("should determine skip action when new data is older", () => {
-    const existingPR = {
-      updatedAt: new Date("2025-01-05T10:00:00Z"),
-    };
-    const newPRUpdatedAt = new Date("2025-01-02T15:00:00Z");
-
-    const shouldUpdate = newPRUpdatedAt > existingPR.updatedAt;
-
-    expect(shouldUpdate).toBe(false);
-  });
-
-  test("should determine skip action when timestamps are equal", () => {
-    const timestamp = new Date("2025-01-02T15:00:00Z");
-    const existingPR = { updatedAt: timestamp };
-    const newPRUpdatedAt = timestamp;
-
-    const shouldUpdate = newPRUpdatedAt > existingPR.updatedAt;
-
-    expect(shouldUpdate).toBe(false);
-  });
-});
-
-// ============================================================================
-// Error Handling Tests
-// ============================================================================
-
-describe("Error Handling", () => {
-  test("should continue processing on individual PR error", () => {
-    const prs = [
-      { pullRequestId: 1, title: "PR 1" },
-      { pullRequestId: 2, title: null }, // This might cause error
-      { pullRequestId: 3, title: "PR 3" },
-    ];
-
-    const errors: string[] = [];
-    const processed: number[] = [];
-
-    for (const pr of prs) {
-      try {
-        // Simulate processing
-        if (pr.title === null) {
-          throw new Error("Invalid title");
-        }
-        processed.push(pr.pullRequestId);
-      } catch (_) {
-        errors.push(`Error processing PR ${pr.pullRequestId}`);
-        // Continue processing other PRs
-      }
-    }
-
-    expect(processed).toEqual([1, 3]); // Should process PRs 1 and 3
-    expect(errors).toHaveLength(1);
-  });
-});
-
-// ============================================================================
-// Pagination Tests
-// ============================================================================
-
-describe("Pagination Logic", () => {
-  test("should handle pagination correctly", () => {
-    const allPRs: number[] = [];
-
-    // Simulate 3 pages of results
-    const mockPages = [
-      Array.from({ length: 100 }, (_, i) => i + 1), // Page 1: 1-100
-      Array.from({ length: 100 }, (_, i) => i + 101), // Page 2: 101-200
-      Array.from({ length: 50 }, (_, i) => i + 201), // Page 3: 201-250
-      [], // Page 4: empty (end)
-    ];
-
-    let pageIndex = 0;
-    let hasMore = true;
-
-    while (hasMore) {
-      const prs = mockPages[pageIndex] || [];
-
-      if (prs.length === 0) {
-        hasMore = false;
-      } else {
-        allPRs.push(...prs);
-        pageIndex++;
-      }
-    }
-
-    expect(allPRs).toHaveLength(250);
-    expect(allPRs[0]).toBe(1);
-    expect(allPRs[249]).toBe(250);
-  });
-});
-
-// ============================================================================
-// Test Helpers
-// ============================================================================
-// Review Timestamp Enrichment Tests (US2.1b)
-// ============================================================================
+// Review timestamps derived from a pull request's comment threads and
+// reviewer votes.
 
 describe("calculateFirstReviewAt()", () => {
   test("should return earliest thread published date from valid threads", () => {
@@ -188,17 +63,30 @@ describe("calculateFirstReviewAt()", () => {
     expect(result).toEqual(scenario.expectedFirstReview);
   });
 
-  test("should handle threads without publishedDate", () => {
+  test("should use the comment's own time when the thread has none", () => {
     const scenario = createPRWithSingleReview();
-    // Remove publishedDate from all threads
-    const threadsWithoutDate = scenario.threads.map((thread) => ({
+    const threads = scenario.threads.map((thread) => ({
       ...thread,
       publishedDate: undefined,
     }));
 
-    const result = calculateFirstReviewAt(threadsWithoutDate);
+    expect(calculateFirstReviewAt(threads)).toEqual(
+      scenario.expectedFirstReview,
+    );
+  });
 
-    expect(result).toBeNull();
+  test("should return null when neither thread nor comments have a time", () => {
+    const scenario = createPRWithSingleReview();
+    const threads = scenario.threads.map((thread) => ({
+      ...thread,
+      publishedDate: undefined,
+      comments: thread.comments?.map((comment) => ({
+        ...comment,
+        publishedDate: undefined,
+      })),
+    }));
+
+    expect(calculateFirstReviewAt(threads)).toBeNull();
   });
 
   test("should return date instance, not string", () => {
@@ -345,5 +233,176 @@ describe("calculateApprovedAt()", () => {
     );
 
     expect(result).toBeNull();
+  });
+});
+
+// ============================================================================
+// What counts as a review
+// ============================================================================
+
+const AUTHOR = { id: "author-1", displayName: "Test Author" };
+const T0 = new Date("2026-03-02T09:00:00Z");
+const hoursLater = (hours: number) =>
+  new Date(T0.getTime() + hours * 60 * 60 * 1000);
+
+function voteThread(vote: number, publishedDate: Date) {
+  return createThread({
+    publishedDate,
+    comments: [
+      createComment({ publishedDate, commentType: CommentType.System }),
+    ],
+    properties: {
+      CodeReviewThreadType: { $type: "System.String", $value: "VoteUpdate" },
+      CodeReviewVoteResult: { $type: "System.String", $value: String(vote) },
+    },
+  });
+}
+
+describe("calculateFirstReviewAt() with the pull request author", () => {
+  test("ignores a thread the author started", () => {
+    const threads = [
+      createThread({
+        publishedDate: hoursLater(1),
+        comments: [
+          createComment({ publishedDate: hoursLater(1), author: AUTHOR }),
+        ],
+      }),
+    ];
+
+    expect(calculateFirstReviewAt(threads, AUTHOR)).toBeNull();
+  });
+
+  test("uses a reviewer's reply inside a thread the author started", () => {
+    const threads = [
+      createThread({
+        publishedDate: hoursLater(1),
+        comments: [
+          createComment({ publishedDate: hoursLater(1), author: AUTHOR }),
+          createComment({ publishedDate: hoursLater(5) }),
+        ],
+      }),
+    ];
+
+    expect(calculateFirstReviewAt(threads, AUTHOR)).toEqual(hoursLater(5));
+  });
+
+  test("ignores system messages such as a reviewer being added", () => {
+    const threads = [
+      createThread({
+        publishedDate: hoursLater(1),
+        comments: [
+          createComment({
+            publishedDate: hoursLater(1),
+            commentType: CommentType.System,
+          }),
+        ],
+      }),
+      createThread({
+        publishedDate: hoursLater(6),
+        comments: [createComment({ publishedDate: hoursLater(6) })],
+      }),
+    ];
+
+    expect(calculateFirstReviewAt(threads, AUTHOR)).toEqual(hoursLater(6));
+  });
+
+  test("ignores deleted comments", () => {
+    const threads = [
+      createThread({
+        publishedDate: hoursLater(1),
+        comments: [
+          createComment({ publishedDate: hoursLater(1), isDeleted: true }),
+        ],
+      }),
+    ];
+
+    expect(calculateFirstReviewAt(threads, AUTHOR)).toBeNull();
+  });
+
+  test.each([
+    ["approve", 10],
+    ["approve with suggestions", 5],
+    ["wait for author", -5],
+    ["reject", -10],
+  ])("counts a vote to %s as a review", (_label, vote) => {
+    const threads = [voteThread(vote, hoursLater(3))];
+
+    expect(calculateFirstReviewAt(threads, AUTHOR)).toEqual(hoursLater(3));
+  });
+
+  test("does not count a vote reset as a review", () => {
+    expect(
+      calculateFirstReviewAt([voteThread(0, hoursLater(3))], AUTHOR),
+    ).toBeNull();
+  });
+
+  test("returns the earlier of a vote and a comment", () => {
+    const threads = [
+      createThread({
+        publishedDate: hoursLater(8),
+        comments: [createComment({ publishedDate: hoursLater(8) })],
+      }),
+      voteThread(-5, hoursLater(4)),
+    ];
+
+    expect(calculateFirstReviewAt(threads, AUTHOR)).toEqual(hoursLater(4));
+  });
+
+  test("ignores a thread whose vote properties are malformed", () => {
+    const thread = createThread({
+      publishedDate: hoursLater(2),
+      comments: [
+        createComment({
+          publishedDate: hoursLater(2),
+          commentType: CommentType.System,
+        }),
+      ],
+      properties: {
+        CodeReviewThreadType: { $value: "VoteUpdate" },
+        CodeReviewVoteResult: { $value: "not-a-number" },
+      },
+    });
+
+    expect(calculateFirstReviewAt([thread], AUTHOR)).toBeNull();
+  });
+});
+
+describe("calculateApprovedAt() with vote threads", () => {
+  test("uses the time of the approving vote, not of an earlier comment", () => {
+    const approver = createApprover();
+    const threads = [
+      createThread({
+        publishedDate: hoursLater(2),
+        comments: [
+          createComment({ publishedDate: hoursLater(2), author: approver }),
+        ],
+      }),
+      voteThread(10, hoursLater(9)),
+    ];
+
+    expect(calculateApprovedAt([approver], threads)).toEqual(hoursLater(9));
+  });
+
+  test("uses the earliest approving vote when there are several", () => {
+    const threads = [
+      voteThread(10, hoursLater(9)),
+      voteThread(10, hoursLater(7)),
+    ];
+
+    expect(calculateApprovedAt([createApprover()], threads)).toEqual(
+      hoursLater(7),
+    );
+  });
+
+  test("does not treat a non-approving vote as the approval", () => {
+    const threads = [voteThread(-5, hoursLater(3))];
+
+    expect(calculateApprovedAt([createApprover()], threads)).toBeNull();
+  });
+
+  test("returns null when nobody currently approves, even with an old approving vote", () => {
+    const threads = [voteThread(10, hoursLater(3))];
+
+    expect(calculateApprovedAt([createRejecter()], threads)).toBeNull();
   });
 });

@@ -1,166 +1,147 @@
-import type * as azdev from "azure-devops-node-api";
-import type { Build } from "azure-devops-node-api/interfaces/BuildInterfaces";
-import { and, eq, isNotNull, isNull } from "drizzle-orm";
+/**
+ * Pipeline run ingestion from Azure Pipelines.
+ *
+ * For every project in the organization: page through the builds queued in
+ * the last 90 days and upsert them. Once all projects are stored, a batch job
+ * marks flaky runs.
+ *
+ * A failure in one build or project is recorded and the run continues.
+ */
+
+import {
+  type Build,
+  BuildQueryOrder,
+} from "azure-devops-node-api/interfaces/BuildInterfaces";
+import { eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { ciRuns } from "@/lib/db/schema";
 import {
-  createAzureDevOpsConnection,
+  callApi,
+  createIngestionContext,
+  describeError,
   discoverProjects,
-  getAzureDevOpsConfig,
+  inBatches,
+  withTimeout,
 } from "./azure-devops-client";
 import { detectFlakyRuns } from "./flaky-detection";
 import {
   type TransformedCIRun,
   transformCIRun,
 } from "./transformers/transform-ci-run";
-import type {
-  CIIngestionResult,
-  ProjectCIIngestionResult,
-  TeamProjectReference,
+import {
+  type CIIngestionResult,
+  INGESTION_WINDOW_DAYS,
+  type IngestionContext,
+  type ProjectCIIngestionResult,
 } from "./types";
 
-// Re-export CIIngestionResult for backward compatibility
 export type { CIIngestionResult };
 
-/**
- * Azure Pipelines CI Run Ingestion Module
- *
- * Implements US2.2: Ingest CI run data with flaky test detection
- * - Autodiscovers all projects in Azure DevOps organization
- * - Fetches pipeline run data with pagination and rate limit handling
- * - Transforms Azure Pipelines Build API data to database schema
- * - Post-ingestion batch analysis for flaky test detection
- * - Separate PR linking enrichment via commit SHA
- *
- * This module is now refactored to use shared utilities from:
- * - azure-devops-client.ts: Connection, config, retry logic, rate limiting
- * - transformers/transform-ci-run.ts: CI run transformation
- * - types.ts: Shared type definitions
- */
+const PAGE_SIZE = 100;
+const PROJECT_CONCURRENCY = 3;
+const PROJECT_TIMEOUT_MS = 5 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 // ============================================================================
-// CI Run Fetching with Pagination
+// Fetching
 // ============================================================================
 
-async function fetchAllCIRunsForProject(
-  connection: azdev.WebApi,
+async function fetchBuildsForProject(
+  context: IngestionContext,
   projectName: string,
 ): Promise<Build[]> {
-  const buildApi = await connection.getBuildApi();
-  const allBuilds: Build[] = [];
+  const buildApi = await context.connection.getBuildApi();
+  const builds: Build[] = [];
+  const seen = new Set<number>();
 
-  // Only fetch builds from last 90 days to limit data volume
-  const NINETY_DAYS_AGO = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
+  // Pages by queue time rather than by continuation token. The REST API
+  // returns its token in a response header, and azure-devops-node-api does
+  // not pass that header on, so the token is never available here.
+  //
+  // Each request asks for the oldest builds queued at or after a moving
+  // start time. The next start is 1ms before the last build of the page, so
+  // builds queued in the same millisecond are not lost whether the API
+  // treats the bound as inclusive or exclusive. Repeats are dropped by id.
+  let queuedFrom = new Date(
+    context.now.getTime() - INGESTION_WINDOW_DAYS * DAY_MS,
+  );
 
-  try {
-    // Fetch builds with pagination (Azure DevOps uses $top and continuationToken)
-    let continuationToken: string | undefined;
-    const top = 100; // Fetch 100 builds at a time
-    let batchNum = 1;
-    let builds: Build[] = [];
-
-    console.log(
-      `[${projectName}] Fetching builds since ${NINETY_DAYS_AGO.toISOString().split("T")[0]} (90 days)`,
+  for (;;) {
+    const minTime = queuedFrom;
+    const page = await callApi(context, `list builds in ${projectName}`, () =>
+      buildApi.getBuilds(
+        projectName,
+        undefined, // definitions
+        undefined, // queues
+        undefined, // buildNumber
+        minTime,
+        undefined, // maxTime
+        undefined, // requestedFor
+        undefined, // reasonFilter
+        undefined, // statusFilter
+        undefined, // resultFilter
+        undefined, // tagFilters
+        undefined, // properties
+        PAGE_SIZE,
+        undefined, // continuationToken
+        undefined, // maxBuildsPerDefinition
+        undefined, // deletedFilter
+        BuildQueryOrder.QueueTimeAscending,
+      ),
     );
 
-    do {
-      // Wrap each API call with timeout protection (60 seconds)
-      builds = await trackStep(
-        `fetch-builds-${projectName}-batch-${batchNum}`,
-        () =>
-          buildApi.getBuilds(
-            projectName,
-            undefined, // definitions - undefined means all
-            undefined, // queues
-            undefined, // buildNumber
-            NINETY_DAYS_AGO, // minTime - only fetch builds from last 90 days
-            undefined, // maxTime
-            undefined, // requestedFor
-            undefined, // reasonFilter
-            undefined, // statusFilter - fetch all statuses
-            undefined, // resultFilter - fetch all results
-            undefined, // tagFilters
-            undefined, // properties
-            top,
-            continuationToken,
-          ),
-        60000, // 60 second timeout per API call
-      );
+    const fresh = page.filter(
+      (build) => build.id !== undefined && !seen.has(build.id),
+    );
+    for (const build of fresh) seen.add(build.id as number);
+    builds.push(...fresh);
 
-      if (!builds || builds.length === 0) {
-        break;
-      }
+    const lastQueuedAt = page.at(-1)?.queueTime;
+    // A page with nothing new means the window cannot move forward, which
+    // would take a full page of builds queued in the same millisecond.
+    if (page.length < PAGE_SIZE || fresh.length === 0 || !lastQueuedAt) break;
 
-      allBuilds.push(...builds);
-      console.log(
-        `[${projectName}] Progress: Fetched ${allBuilds.length} builds so far (batch ${batchNum}: +${builds.length})`,
-      );
-
-      // Check if there are more results
-      // Azure DevOps Build API doesn't return a continuation token in the response
-      // Instead, we rely on the build count - if we get fewer than 'top', we're done
-      if (builds.length < top) {
-        break;
-      }
-
-      batchNum++;
-    } while (builds.length === top); // Continue while we're getting full pages
-
-    console.log(`[${projectName}] ✓ Fetched ${allBuilds.length} CI runs total`);
-  } catch (error) {
-    console.error(`[${projectName}] ✗ Error fetching CI runs:`, error);
-    throw error;
+    queuedFrom = new Date(new Date(lastQueuedAt).getTime() - 1);
   }
 
-  return allBuilds;
+  return builds;
 }
 
 // ============================================================================
-// Smart Merge (Upsert with Conditional Update)
+// Upsert
 // ============================================================================
 
+/**
+ * Inserts a run, or updates it when its status has moved on or a pull
+ * request link has become known. The flaky flag belongs to the detection
+ * job and is never overwritten here.
+ */
 async function upsertCIRun(
   runData: TransformedCIRun,
 ): Promise<"inserted" | "updated" | "skipped"> {
-  try {
-    // Check if CI run already exists (by unique runId)
-    const existing = await db
-      .select()
-      .from(ciRuns)
-      .where(eq(ciRuns.runId, runData.runId))
-      .limit(1);
+  const [existing] = await db
+    .select()
+    .from(ciRuns)
+    .where(eq(ciRuns.runId, runData.runId))
+    .limit(1);
 
-    if (existing.length === 0) {
-      // Insert new CI run
-      await db.insert(ciRuns).values(runData);
-      return "inserted";
-    }
-
-    // CI run exists - check if we should update
-    const existingRun = existing[0];
-
-    // Smart merge: update if:
-    // 1. Status changed (in_progress -> completed), OR
-    // 2. Flaky flag changed (post-ingestion detection), OR
-    // 3. PR enrichment added prNumber
-    const shouldUpdate =
-      runData.status !== existingRun.status ||
-      runData.isFlaky !== existingRun.isFlaky ||
-      (runData.prNumber !== null && existingRun.prNumber === null);
-
-    if (shouldUpdate) {
-      await db
-        .update(ciRuns)
-        .set(runData)
-        .where(eq(ciRuns.runId, runData.runId));
-      return "updated";
-    }
-
-    return "skipped";
-  } catch (error) {
-    console.error(`[Upsert] Error upserting CI run ${runData.runId}:`, error);
-    throw error;
+  if (!existing) {
+    await db.insert(ciRuns).values(runData);
+    return "inserted";
   }
+
+  const changed =
+    runData.status !== existing.status ||
+    runData.conclusion !== existing.conclusion ||
+    (runData.prNumber !== null && existing.prNumber === null);
+
+  if (changed) {
+    const { isFlaky: _isFlaky, flakyTestCount: _count, ...fields } = runData;
+    await db.update(ciRuns).set(fields).where(eq(ciRuns.runId, runData.runId));
+    return "updated";
+  }
+
+  return "skipped";
 }
 
 // ============================================================================
@@ -168,11 +149,9 @@ async function upsertCIRun(
 // ============================================================================
 
 async function ingestProjectCIRuns(
-  connection: azdev.WebApi,
-  project: TeamProjectReference,
-  orgName: string,
+  context: IngestionContext,
+  projectName: string,
 ): Promise<ProjectCIIngestionResult> {
-  const projectName = project.name || "Unknown";
   const result: ProjectCIIngestionResult = {
     projectName,
     runsIngested: 0,
@@ -180,108 +159,51 @@ async function ingestProjectCIRuns(
     errors: [],
   };
 
+  let builds: Build[];
   try {
-    console.log(`[${projectName}] Starting CI run ingestion...`);
-
-    // Fetch all CI runs for this project
-    const builds = await fetchAllCIRunsForProject(connection, projectName);
-
-    console.log(`[${projectName}] Processing ${builds.length} CI runs...`);
-
-    // Process each build
-    for (const build of builds) {
-      try {
-        // Transform build data
-        const runData = transformCIRun(build, projectName, orgName);
-
-        // Upsert to database
-        const action = await upsertCIRun(runData);
-
-        if (action === "inserted") {
-          result.runsIngested++;
-        } else if (action === "updated") {
-          result.runsUpdated++;
-        }
-      } catch (error) {
-        result.errors.push({
-          message: `Failed to process build ${build.id}`,
-          error,
-        });
-      }
-    }
-
-    console.log(
-      `[${projectName}] Completed: ${result.runsIngested} inserted, ${result.runsUpdated} updated, ${result.errors.length} errors`,
-    );
+    builds = await fetchBuildsForProject(context, projectName);
   } catch (error) {
     result.errors.push({
-      message: `Failed to fetch CI runs for project ${projectName}`,
-      error,
+      message: `Failed to fetch pipeline runs for project ${projectName}`,
+      error: describeError(error),
     });
+    return result;
   }
+
+  for (const build of builds) {
+    try {
+      const action = await upsertCIRun(
+        transformCIRun(build, projectName, context.config.org),
+      );
+      if (action === "inserted") result.runsIngested++;
+      if (action === "updated") result.runsUpdated++;
+    } catch (error) {
+      result.errors.push({
+        message: `Failed to process build ${build.id}`,
+        error: describeError(error),
+      });
+    }
+  }
+
+  console.log(
+    `[CI Ingestion] ${projectName}: ${result.runsIngested} inserted, ${result.runsUpdated} updated, ${result.errors.length} errors`,
+  );
 
   return result;
 }
 
 // ============================================================================
-// PR Linking Enrichment (Separate Function)
+// Entry Point
 // ============================================================================
 
 /**
- * Enrich CI runs with PR numbers by matching commitSha to pull_requests table
- * This is a separate enrichment step that can be called independently
+ * Ingests pipeline runs for every project, then marks flaky runs.
+ *
+ * @param overrides - Replace the connection, config or clock. Used by tests.
  */
-export async function enrichCIRunsWithPRLinks(): Promise<{
-  enriched: number;
-  errors: number;
-}> {
-  console.log("[PR Linking] Starting enrichment...");
-
-  const result = { enriched: 0, errors: 0 };
-
-  try {
-    // Fetch CI runs without PR links but with commitSha
-    const runsWithoutPR = await db
-      .select()
-      .from(ciRuns)
-      .where(and(isNull(ciRuns.prNumber), isNotNull(ciRuns.commitSha)));
-
-    console.log(
-      `[PR Linking] Found ${runsWithoutPR.length} runs without PR links`,
-    );
-
-    for (const run of runsWithoutPR) {
-      if (!run.commitSha) continue;
-
-      // Find matching PR by commit SHA
-      // Note: This is a simplified approach - in reality, we'd need to query
-      // PR commits API to get exact commit-to-PR mapping
-      // For now, we'll skip this enrichment as it requires additional API calls
-      // and the commitSha field is sufficient for flaky detection
-    }
-
-    console.log(
-      `[PR Linking] Enriched ${result.enriched} runs, ${result.errors} errors`,
-    );
-  } catch (error) {
-    console.error("[PR Linking] Fatal error during enrichment:", error);
-    throw error;
-  }
-
-  return result;
-}
-
-// ============================================================================
-// Main Ingestion Entry Point
-// ============================================================================
-
-export async function ingestCIRuns(): Promise<CIIngestionResult> {
-  const startTime = Date.now();
-  console.log("[CI Ingestion] Starting Azure Pipelines ingestion...");
-
-  // Clear metrics from previous run
-  stepMetrics.length = 0;
-
+export async function ingestCIRuns(
+  overrides: Partial<IngestionContext> = {},
+): Promise<CIIngestionResult> {
   const result: CIIngestionResult = {
     success: true,
     projectsProcessed: 0,
@@ -292,210 +214,45 @@ export async function ingestCIRuns(): Promise<CIIngestionResult> {
   };
 
   try {
-    // Get configuration
-    const { pat, org, excludeProjects } = getAzureDevOpsConfig();
-    console.log(`[CI Ingestion] Organization: ${org}`);
-    console.log(
-      `[CI Ingestion] Excluded projects: ${excludeProjects.join(", ") || "none"}`,
+    const context = await createIngestionContext(overrides);
+    const projects = await callApi(context, "list projects", () =>
+      discoverProjects(context.connection, context.config.excludeProjects),
     );
 
-    // Create Azure DevOps connection
-    const connection = await createAzureDevOpsConnection(org, pat);
-    console.log("[CI Ingestion] Connected to Azure DevOps");
+    await inBatches(projects, PROJECT_CONCURRENCY, async (project) => {
+      const projectName = project.name ?? "Unknown";
+      try {
+        // One very large or stuck project must not consume the whole run
+        const projectResult = await withTimeout(
+          () => ingestProjectCIRuns(context, projectName),
+          PROJECT_TIMEOUT_MS,
+          `Pipeline run ingestion for ${projectName}`,
+        );
 
-    // Discover projects
-    const projects = await discoverProjects(connection, excludeProjects);
-
-    // Process projects in parallel (3 at a time) for better performance
-    const PROJECT_CONCURRENCY = 3;
-
-    // Process projects in batches
-    for (let i = 0; i < projects.length; i += PROJECT_CONCURRENCY) {
-      const batch = projects.slice(i, i + PROJECT_CONCURRENCY);
-
-      const batchPromises = batch.map(async (project) => {
-        try {
-          // Wrap entire project processing with 5-minute timeout
-          const projectResult = await trackStep(
-            `ingest-project-${project.name}`,
-            () => ingestProjectCIRuns(connection, project, org),
-            300000, // 5 minute timeout per project
-          );
-
-          result.projectsProcessed++;
-          result.runsIngested += projectResult.runsIngested;
-          result.runsUpdated += projectResult.runsUpdated;
-
-          // Add project-specific errors to overall errors
-          for (const error of projectResult.errors) {
-            result.errors.push({
-              project: projectResult.projectName,
-              ...error,
-            });
-          }
-        } catch (error) {
-          const isTimeout =
-            error instanceof Error && error.message.includes("timed out");
-
-          result.errors.push({
-            project: project.name || "Unknown",
-            message: isTimeout
-              ? "Project ingestion timed out after 5 minutes"
-              : "Failed to ingest project CI runs",
-            error,
-          });
-          console.warn(
-            `[${project.name || "Unknown"}] Skipping project and continuing with others`,
-          );
-          // Continue processing other projects even if this one fails/times out
+        result.projectsProcessed++;
+        result.runsIngested += projectResult.runsIngested;
+        result.runsUpdated += projectResult.runsUpdated;
+        for (const error of projectResult.errors) {
+          result.errors.push({ project: projectName, ...error });
         }
-      });
+      } catch (error) {
+        result.errors.push({
+          project: projectName,
+          message: "Failed to ingest pipeline runs for project",
+          error: describeError(error),
+        });
+      }
+    });
 
-      // Wait for current batch to complete before starting next batch
-      await Promise.allSettled(batchPromises);
-    }
-
-    // POST-INGESTION: Run flaky detection batch analysis
-    console.log(
-      "[CI Ingestion] CI run ingestion complete, starting flaky detection...",
-    );
-    result.flakyRunsDetected = await detectFlakyRuns();
-
-    // Determine overall success
-    result.success = result.errors.length === 0;
-
-    const duration = ((Date.now() - startTime) / 1000).toFixed(2);
-    console.log(
-      `[CI Ingestion] Completed in ${duration}s: ${result.projectsProcessed} projects, ${result.runsIngested} inserted, ${result.runsUpdated} updated, ${result.flakyRunsDetected} flaky runs detected, ${result.errors.length} errors`,
-    );
+    result.flakyRunsDetected = await detectFlakyRuns(context.now);
   } catch (error) {
-    result.success = false;
     result.errors.push({
-      message: "Fatal error during CI ingestion",
-      error,
+      message: "Pipeline run ingestion could not start",
+      error: describeError(error),
     });
-    console.error("[CI Ingestion] Fatal error:", error);
+    console.error("[CI Ingestion] Fatal error:", describeError(error));
   }
 
-  // Attach metrics to result for observability
-  result.metrics = stepMetrics;
-
+  result.success = result.errors.length === 0;
   return result;
-}
-
-// ============================================================================
-// Step Tracking & Observability (WDK-compatible pattern)
-// ============================================================================
-
-/**
- * Metrics for tracking individual steps in the ingestion workflow
- * This pattern maps 1:1 to Vercel Workflow DevKit's step.run() for future migration
- */
-interface StepMetrics {
-  stepName: string;
-  startTime: number;
-  duration: number;
-  status: "success" | "error" | "timeout" | "skipped";
-  metadata?: Record<string, unknown>;
-}
-
-// Global metrics collection (reset per ingestion run)
-const stepMetrics: StepMetrics[] = [];
-
-/**
- * Wrap a promise with a timeout
- * Throws a clear timeout error if the promise doesn't resolve in time
- */
-async function withTimeout<T>(
-  promise: Promise<T>,
-  timeoutMs: number,
-  timeoutError: string,
-): Promise<T> {
-  let timeoutHandle: NodeJS.Timeout | undefined;
-
-  const timeoutPromise = new Promise<never>((_, reject) => {
-    timeoutHandle = setTimeout(() => {
-      reject(new Error(timeoutError));
-    }, timeoutMs);
-  });
-
-  try {
-    const result = await Promise.race([promise, timeoutPromise]);
-    if (timeoutHandle) clearTimeout(timeoutHandle);
-    return result;
-  } catch (error) {
-    if (timeoutHandle) clearTimeout(timeoutHandle);
-    throw error;
-  }
-}
-
-/**
- * Track a step with metrics and optional timeout protection
- * Pattern matches Vercel Workflow DevKit's step.run() for future migration
- *
- * @param name - Unique step name (e.g., "fetch-builds-Data-Layer-batch-1")
- * @param fn - Async function to execute
- * @param timeoutMs - Optional timeout in milliseconds (default: no timeout)
- * @returns Result of the step function
- */
-async function trackStep<T>(
-  name: string,
-  fn: () => Promise<T>,
-  timeoutMs?: number,
-): Promise<T> {
-  const startTime = Date.now();
-
-  try {
-    console.log(`[Step: ${name}] Starting...`);
-
-    // Execute with or without timeout
-    const result = timeoutMs
-      ? await withTimeout(
-          fn(),
-          timeoutMs,
-          `Step "${name}" timed out after ${timeoutMs}ms`,
-        )
-      : await fn();
-
-    const duration = Date.now() - startTime;
-
-    // Log slow steps as warnings
-    if (duration > 10000) {
-      console.warn(
-        `[Step: ${name}] ⚠️  Completed slowly in ${(duration / 1000).toFixed(2)}s`,
-      );
-    } else {
-      console.log(`[Step: ${name}] ✓ Completed in ${duration}ms`);
-    }
-
-    stepMetrics.push({
-      stepName: name,
-      startTime,
-      duration,
-      status: "success",
-    });
-
-    return result;
-  } catch (error) {
-    const duration = Date.now() - startTime;
-    const isTimeout =
-      error instanceof Error && error.message.includes("timed out");
-
-    console.error(
-      `[Step: ${name}] ✗ Failed after ${duration}ms:`,
-      error instanceof Error ? error.message : String(error),
-    );
-
-    stepMetrics.push({
-      stepName: name,
-      startTime,
-      duration,
-      status: isTimeout ? "timeout" : "error",
-      metadata: {
-        error: error instanceof Error ? error.message : String(error),
-      },
-    });
-
-    throw error;
-  }
 }

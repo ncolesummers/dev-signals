@@ -13,7 +13,7 @@ import * as azdev from "azure-devops-node-api";
 import type { TeamProjectReference } from "azure-devops-node-api/interfaces/CoreInterfaces";
 import pRetry, { AbortError } from "p-retry";
 import { z } from "zod";
-import type { AzureDevOpsConfig } from "./types";
+import type { AzureDevOpsConfig, IngestionContext } from "./types";
 
 // ============================================================================
 // Environment Validation Schema
@@ -64,7 +64,7 @@ const AzureDevOpsEnvSchema = z.object({
  */
 class RateLimiter {
   private tokens: number;
-  private readonly maxTokens: number;
+  readonly maxTokens: number;
   private readonly refillRate: number; // tokens per millisecond
   private lastRefill: number;
 
@@ -108,14 +108,6 @@ class RateLimiter {
     await sleep(waitTime);
     this.tokens -= 1;
   }
-
-  /**
-   * Reset the rate limiter (useful for testing)
-   */
-  reset(): void {
-    this.tokens = this.maxTokens;
-    this.lastRefill = Date.now();
-  }
 }
 
 // Singleton rate limiter instance (initialized lazily)
@@ -125,7 +117,9 @@ let rateLimiter: RateLimiter | null = null;
  * Get or initialize the rate limiter
  */
 function getRateLimiter(config: AzureDevOpsConfig): RateLimiter {
-  if (!rateLimiter) {
+  // One limiter is shared by everything in the process that uses the same
+  // limit, so pull request and pipeline ingestion draw from one budget.
+  if (!rateLimiter || rateLimiter.maxTokens !== config.rateLimitPerMinute) {
     rateLimiter = new RateLimiter(config.rateLimitPerMinute);
   }
   return rateLimiter;
@@ -191,12 +185,21 @@ export async function createAzureDevOpsConnection(
  * @param excludeProjects - List of project names to exclude
  * @returns Array of team project references
  */
+const PROJECT_PAGE_SIZE = 100;
+
 export async function discoverProjects(
   connection: azdev.WebApi,
   excludeProjects: string[],
 ): Promise<TeamProjectReference[]> {
   const coreApi = await connection.getCoreApi();
-  const allProjects = await coreApi.getProjects();
+
+  // The API returns 100 projects per request unless asked for more
+  const allProjects: TeamProjectReference[] = [];
+  for (let skip = 0; ; skip += PROJECT_PAGE_SIZE) {
+    const page = await coreApi.getProjects(undefined, PROJECT_PAGE_SIZE, skip);
+    allProjects.push(...page);
+    if (page.length < PROJECT_PAGE_SIZE) break;
+  }
 
   const filteredProjects = allProjects.filter(
     (project) => !excludeProjects.includes(project.name || ""),
@@ -217,7 +220,7 @@ export async function discoverProjects(
  * Determine if an error is retryable
  *
  * Retryable errors:
- * - Network errors (ECONNRESET, ETIMEDOUT, etc.)
+ * - Network errors (ECONNRESET, ETIMEDOUT, etc.) and request timeouts
  * - Rate limit errors (429)
  * - Server errors (5xx)
  *
@@ -238,7 +241,8 @@ function isRetryableError(error: unknown): boolean {
       message.includes("econnreset") ||
       message.includes("etimedout") ||
       message.includes("enotfound") ||
-      message.includes("econnrefused")
+      message.includes("econnrefused") ||
+      message.includes("timed out")
     ) {
       return true;
     }
@@ -344,13 +348,18 @@ export async function withTimeout<T>(
   timeoutMs: number,
   operationName = "operation",
 ): Promise<T> {
-  const timeoutPromise = new Promise<never>((_, reject) => {
-    setTimeout(() => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
       reject(new Error(`${operationName} timed out after ${timeoutMs}ms`));
     }, timeoutMs);
   });
 
-  return Promise.race([operation(), timeoutPromise]);
+  try {
+    return await Promise.race([operation(), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // ============================================================================
@@ -365,4 +374,71 @@ export async function withTimeout<T>(
  */
 export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// ============================================================================
+// Ingestion Context
+// ============================================================================
+
+/**
+ * Builds the context an ingestion run needs: configuration, an API
+ * connection and the current time.
+ *
+ * Anything passed in `overrides` is used as is. Tests pass a fake connection
+ * and a fixed time; production passes nothing and gets a real connection
+ * built from the environment.
+ */
+export async function createIngestionContext(
+  overrides: Partial<IngestionContext> = {},
+): Promise<IngestionContext> {
+  const config = overrides.config ?? getAzureDevOpsConfig();
+  const connection =
+    overrides.connection ??
+    (await createAzureDevOpsConnection(config.org, config.pat));
+
+  return {
+    config,
+    connection,
+    now: overrides.now ?? new Date(),
+    retryDelayMs: overrides.retryDelayMs ?? 1000,
+  };
+}
+
+/**
+ * Runs one Azure DevOps API call with rate limiting, a timeout and retries.
+ *
+ * Every call the ingestion modules make goes through here.
+ */
+export function callApi<T>(
+  context: IngestionContext,
+  operationName: string,
+  operation: () => Promise<T>,
+): Promise<T> {
+  return withRetry(
+    () => withTimeout(operation, context.config.requestTimeout, operationName),
+    context.config,
+    operationName,
+    context.retryDelayMs,
+  );
+}
+
+/**
+ * Runs `task` over `items` with at most `size` in flight at once.
+ */
+export async function inBatches<T>(
+  items: T[],
+  size: number,
+  task: (item: T) => Promise<void>,
+): Promise<void> {
+  for (let i = 0; i < items.length; i += size) {
+    await Promise.all(items.slice(i, i + size).map(task));
+  }
+}
+
+/**
+ * Reduces any thrown value to a message that is safe to return in an API
+ * response. Raw error objects can carry request details.
+ */
+export function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
