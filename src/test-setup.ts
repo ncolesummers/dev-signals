@@ -1,9 +1,15 @@
 /**
  * Test setup file for Bun test runner
- * Configures DOM environment using happy-dom
+ * Configures the DOM environment using happy-dom and sets test-only
+ * environment defaults
  */
 
 import { Window } from "happy-dom";
+
+// Test-only defaults so every suite runs the same way locally and in CI.
+// NODE_ENV=test routes the database client to in-memory PGlite, and the
+// deployments endpoint tests need a key to authenticate against.
+process.env.DEPLOYMENT_API_KEY ??= "test_api_key_12345";
 
 // Create a happy-dom window instance
 const window = new Window();

@@ -1,8 +1,16 @@
 name: Preview Deployment
 
+# Each run creates a Neon branch, which is billed while it exists. Only pull
+# requests that change the schema or migrations need one, so the workflow is
+# limited to those paths. cleanup.yml deletes the branch when the PR closes.
 on:
   pull_request:
     types: [opened, synchronize, reopened]
+    paths:
+      - "drizzle/**"
+      - "drizzle.config.ts"
+      - "src/lib/db/schema.ts"
+      - "src/lib/db/migrate.ts"
 
 jobs:
   preview:
@@ -29,7 +37,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version-file: .bun-version
 
       # Install dependencies
       - name: Install dependencies
@@ -40,17 +48,6 @@ jobs:
         run: bun run drizzle-kit migrate
         env:
           DATABASE_URL: ${{ steps.neon-branch.outputs.db_url }}
-
-      # Run integration tests against migrated preview database
-      - name: Run Integration Tests
-        run: bun test src/__tests__/integration/
-        env:
-          DATABASE_URL: ${{ steps.neon-branch.outputs.db_url }}
-          NODE_ENV: test
-          # Mock Azure DevOps credentials for tests
-          AZURE_DEVOPS_PAT: test_pat
-          AZURE_DEVOPS_ORG: test_org
-          DEPLOYMENT_API_KEY: test_api_key
 
       # Deploy to Vercel Preview
       - name: Deploy to Vercel Preview
@@ -80,7 +77,6 @@ jobs:
             - Database: \`${{ steps.neon-branch.outputs.db_name }}\`
 
             **Migrations:** ✅ Applied successfully
-            **Tests:** ✅ Passed
 
             This preview environment uses an isolated Neon database branch. Any data changes here will not affect production.`;
 

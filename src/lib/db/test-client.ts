@@ -22,18 +22,11 @@
 
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
+import { isTestEnvironment } from "./environment";
 import * as schema from "./schema";
 
-// Environment check: Only allow in test environment
-if (
-  process.env.NODE_ENV !== "test" &&
-  !process.env.VITEST &&
-  !process.env.JEST_WORKER_ID &&
-  !(
-    (globalThis as { Bun?: { main?: string } }).Bun?.main?.includes(".test.") ??
-    false
-  )
-) {
+// Environment check: only allow in a test environment
+if (!isTestEnvironment()) {
   throw new Error(
     "test-client.ts can only be imported in test environment. Use @/lib/db/client for production.",
   );

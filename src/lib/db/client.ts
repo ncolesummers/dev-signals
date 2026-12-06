@@ -2,6 +2,7 @@ import type { PgliteDatabase } from "drizzle-orm/pglite";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
+import { isTestEnvironment } from "./environment";
 import * as schema from "./schema";
 
 // ============================================================================
@@ -17,21 +18,11 @@ import * as schema from "./schema";
 // See GitHub Issue #39 for context on test database safety.
 // ============================================================================
 
-// Detect test environment FIRST (before validating DATABASE_URL)
-const isTestEnvironment =
-  process.env.NODE_ENV === "test" ||
-  process.env.VITEST === "true" ||
-  process.env.JEST_WORKER_ID !== undefined ||
-  process.env.BUN_TEST === "true" ||
-  // Bun test runner detection - check if main file path includes ".test."
-  ((globalThis as { Bun?: { main?: string } }).Bun?.main?.includes(".test.") ??
-    false);
-
 // In test environment, use PGlite (imported dynamically to avoid circular deps)
 // In production, use real Neon connection
 let db: PostgresJsDatabase<typeof schema> | PgliteDatabase<typeof schema>;
 
-if (isTestEnvironment) {
+if (isTestEnvironment()) {
   console.log("[DB] Using PGlite test database (in-memory)");
   // Dynamic import to avoid loading test-client in production
   const { testDb } = await import("./test-client");
