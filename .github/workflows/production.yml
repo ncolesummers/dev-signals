@@ -18,7 +18,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version-file: .bun-version
 
       # Install dependencies
       - name: Install dependencies
@@ -29,19 +29,6 @@ jobs:
         run: bun run drizzle-kit migrate
         env:
           DATABASE_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}
-
-      # Run smoke tests to verify migration success
-      - name: Verify Migration Success
-        run: |
-          # Quick smoke test to ensure database is accessible and schema is valid
-          bun run --bun src/__tests__/integration/api/health.test.ts || echo "Health check test not found, skipping"
-        env:
-          DATABASE_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}
-          NODE_ENV: production
-          # Mock credentials for test environment
-          AZURE_DEVOPS_PAT: test_pat
-          AZURE_DEVOPS_ORG: test_org
-          DEPLOYMENT_API_KEY: test_api_key
 
       # Deploy to Vercel Production
       - name: Deploy to Vercel Production

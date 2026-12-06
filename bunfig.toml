@@ -1,9 +1,15 @@
 [test]
-# Always enable coverage
+# Coverage is always collected and the run fails below the threshold
 coverage = true
-# Set coverage threshold to 60%
 coverageThreshold = 0.6
-# Exclude E2E tests from Bun test runner (use Playwright instead)
+# Test infrastructure is not product code, so it is left out of the report
+coveragePathIgnorePatterns = [
+  "src/__tests__/**",
+  "src/**/__tests__/**",
+  "src/test-setup.ts",
+  "src/lib/db/test-client.ts",
+]
+# End-to-end specs run under Playwright, not the Bun test runner
 exclude = ["e2e/**/*.spec.ts", "e2e/**/*.test.ts"]
-# Use happy-dom for DOM environment in component tests
+# Registers a happy-dom environment and test-only environment defaults
 preload = ["./src/test-setup.ts"]
