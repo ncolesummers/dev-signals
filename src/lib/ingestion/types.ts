@@ -94,6 +94,8 @@ export interface IngestionResult extends BaseIngestionResult {
   prsWithReviews: number;
   /** Number of PRs with approval data */
   prsWithApprovals: number;
+  /** Closed pull requests already stored in full, skipped without API calls */
+  prsUnchanged: number;
   /** Number of errors during enrichment */
   enrichmentErrors: number;
 }
@@ -126,6 +128,8 @@ export interface ProjectIngestionResult {
   prsWithReviews: number;
   /** Number of PRs with approval data */
   prsWithApprovals: number;
+  /** Closed pull requests already stored in full, skipped without API calls */
+  prsUnchanged: number;
   /** Number of errors during enrichment */
   enrichmentErrors: number;
   /** Errors encountered during project ingestion */

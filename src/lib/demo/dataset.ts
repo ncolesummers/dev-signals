@@ -18,6 +18,7 @@ import { en, Faker } from "@faker-js/faker";
 import type { Build } from "azure-devops-node-api/interfaces/BuildInterfaces";
 import type {
   GitPullRequest,
+  GitPullRequestChange,
   GitPullRequestCommentThread,
   IdentityRefWithVote,
 } from "azure-devops-node-api/interfaces/GitInterfaces";
@@ -40,6 +41,7 @@ const RESULT_SUCCEEDED = 2;
 const RESULT_FAILED = 8;
 const VOTE_APPROVED = 10;
 const COMMENT_SYSTEM = 3;
+const MAX_DEMO_FILES = 80;
 
 // Ids are derived from the calendar day, so they do not depend on `now`
 const ID_EPOCH = Date.UTC(2024, 0, 1);
@@ -55,6 +57,8 @@ export interface DemoProjectProfile {
   cycleMedianHours: number;
   /** Median hours from open to first review. */
   reviewMedianHours: number;
+  /** Median number of files a pull request changes. */
+  filesMedian: number;
   /** Share of pipeline runs that fail for a real reason. */
   buildFailureRate: number;
   /** Share of pipeline runs that fail, then pass on a retry of the same commit. */
@@ -78,6 +82,7 @@ export const DEMO_PROJECTS: DemoProjectProfile[] = [
     prsPerWeek: 16,
     cycleMedianHours: 5,
     reviewMedianHours: 1.2,
+    filesMedian: 3,
     buildFailureRate: 0.07,
     flakyRate: 0.03,
     deploysPerWeek: 7,
@@ -90,6 +95,7 @@ export const DEMO_PROJECTS: DemoProjectProfile[] = [
     prsPerWeek: 11,
     cycleMedianHours: 16,
     reviewMedianHours: 4,
+    filesMedian: 5,
     buildFailureRate: 0.1,
     flakyRate: 0.05,
     deploysPerWeek: 4,
@@ -102,6 +108,7 @@ export const DEMO_PROJECTS: DemoProjectProfile[] = [
     prsPerWeek: 7,
     cycleMedianHours: 34,
     reviewMedianHours: 9,
+    filesMedian: 8,
     buildFailureRate: 0.14,
     flakyRate: 0.08,
     deploysPerWeek: 2,
@@ -153,6 +160,8 @@ export interface DemoPullRequest {
   pr: GitPullRequest;
   threads: GitPullRequestCommentThread[];
   reviewers: IdentityRefWithVote[];
+  /** Changes in the pull request's latest iteration, one entry per file */
+  changes: GitPullRequestChange[];
 }
 
 export interface DemoBuild {
@@ -214,7 +223,7 @@ export function generateDemoDataset({
   const chance = (probability: number) =>
     faker.number.float({ min: 0, max: 1 }) < probability;
 
-  /** Log-normal sample: right-skewed, like real durations. */
+  /** Log-normal sample: right-skewed, like real durations and sizes. */
   const durationHours = (median: number, sigma = 0.9) => {
     const u1 = faker.number.float({ min: 1e-9, max: 1 });
     const u2 = faker.number.float({ min: 0, max: 1 });
@@ -386,6 +395,19 @@ export function generateDemoDataset({
 
         const closedAt = new Date(createdAt.getTime() + cycleHours * HOUR);
         const reviewAt = new Date(createdAt.getTime() + reviewHours * HOUR);
+        // Sizes are right-skewed too: mostly small, occasionally huge
+        const fileCount = Math.min(
+          Math.max(1, Math.round(durationHours(project.filesMedian, 0.8))),
+          MAX_DEMO_FILES,
+        );
+        const changes: GitPullRequestChange[] = Array.from(
+          { length: fileCount },
+          (_, n) => ({
+            changeTrackingId: n + 1,
+            item: { path: `/src/module-${(n % 7) + 1}/file-${n + 1}.ts` },
+          }),
+        );
+
         const approvedAt = new Date(createdAt.getTime() + approvalHours * HOUR);
         const isClosed = !isDraft && closedAt <= now;
         const hasReview = reviewed && reviewAt <= now;
@@ -442,6 +464,7 @@ export function generateDemoDataset({
             pr,
             threads,
             reviewers,
+            changes,
           });
         }
 

@@ -3,6 +3,7 @@ import { CommentType } from "azure-devops-node-api/interfaces/GitInterfaces";
 import {
   calculateApprovedAt,
   calculateFirstReviewAt,
+  countChangedFiles,
 } from "@/lib/ingestion/transformers/transform-pr";
 import {
   createApprover,
@@ -404,5 +405,44 @@ describe("calculateApprovedAt() with vote threads", () => {
     const threads = [voteThread(10, hoursLater(3))];
 
     expect(calculateApprovedAt([createRejecter()], threads)).toBeNull();
+  });
+});
+
+describe("countChangedFiles()", () => {
+  test("counts one per file", () => {
+    expect(
+      countChangedFiles([
+        { item: { path: "/src/a.ts" } },
+        { item: { path: "/src/b.ts" } },
+      ]),
+    ).toBe(2);
+  });
+
+  test("returns 0 for no changes", () => {
+    expect(countChangedFiles([])).toBe(0);
+  });
+
+  test("skips folder entries", () => {
+    expect(
+      countChangedFiles([
+        { item: { path: "/src", isFolder: true } },
+        { item: { path: "/src/a.ts" } },
+      ]),
+    ).toBe(1);
+  });
+
+  test("counts a file once when several entries mention it", () => {
+    expect(
+      countChangedFiles([
+        { item: { path: "/src/a.ts" } },
+        { item: { path: "/src/a.ts" } },
+      ]),
+    ).toBe(1);
+  });
+
+  test("uses the original path of a deleted file that has no item path", () => {
+    expect(
+      countChangedFiles([{ originalPath: "/src/old.ts" }, { item: {} }]),
+    ).toBe(2);
   });
 });

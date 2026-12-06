@@ -2,8 +2,8 @@
  * Pull request ingestion from Azure DevOps.
  *
  * For every project in the organization: list repositories, page through
- * the pull requests created in the last 90 days, derive review timestamps
- * from each one's comment threads, and upsert the result.
+ * the pull requests created in the last 90 days, fetch review timestamps and
+ * size for each one that can still change, and upsert the result.
  *
  * A failure in one repository, pull request or project is recorded and the
  * run continues with the rest.
@@ -14,7 +14,7 @@ import {
   PullRequestStatus,
   PullRequestTimeRangeType,
 } from "azure-devops-node-api/interfaces/GitInterfaces";
-import { and, eq } from "drizzle-orm";
+import { and, eq, gt, inArray } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { pullRequests } from "@/lib/db/schema";
 import {
@@ -26,7 +26,7 @@ import {
 } from "./azure-devops-client";
 import { deriveDeployments } from "./deployments";
 import {
-  enrichPRReviewTimestamps,
+  enrichPullRequest,
   type TransformedPullRequest,
   transformPullRequest,
 } from "./transformers/transform-pr";
@@ -115,7 +115,7 @@ async function fetchPullRequestsForProject(
 
 /**
  * Inserts a pull request, or updates it when the source has changed or
- * review timestamps have become available. Re-running ingestion over the
+ * review timestamps or size have become available. Re-running ingestion over the
  * same data writes nothing.
  */
 async function upsertPullRequest(
@@ -138,16 +138,44 @@ async function upsertPullRequest(
     return "inserted";
   }
 
-  const hasNewReviewData =
+  const hasNewData =
     (prData.firstReviewAt !== null && existing.firstReviewAt === null) ||
-    (prData.approvedAt !== null && existing.approvedAt === null);
+    (prData.approvedAt !== null && existing.approvedAt === null) ||
+    prData.changedFiles !== existing.changedFiles;
 
-  if (prData.updatedAt > existing.updatedAt || hasNewReviewData) {
+  if (prData.updatedAt > existing.updatedAt || hasNewData) {
     await db.update(pullRequests).set(prData).where(identity);
     return "updated";
   }
 
   return "skipped";
+}
+
+/**
+ * Stored pull requests of a project that are closed and have a size, keyed
+ * by repository and number, with the update time they were stored at.
+ */
+async function loadSettledPullRequests(
+  projectName: string,
+): Promise<Map<string, Date>> {
+  const rows = await db
+    .select({
+      repoName: pullRequests.repoName,
+      prNumber: pullRequests.prNumber,
+      updatedAt: pullRequests.updatedAt,
+    })
+    .from(pullRequests)
+    .where(
+      and(
+        eq(pullRequests.projectName, projectName),
+        inArray(pullRequests.state, ["merged", "closed"]),
+        gt(pullRequests.changedFiles, 0),
+      ),
+    );
+
+  return new Map(
+    rows.map((row) => [`${row.repoName}#${row.prNumber}`, row.updatedAt]),
+  );
 }
 
 // ============================================================================
@@ -165,6 +193,7 @@ async function ingestProjectPRs(
     prsEnriched: 0,
     prsWithReviews: 0,
     prsWithApprovals: 0,
+    prsUnchanged: 0,
     enrichmentErrors: 0,
     errors: [],
   };
@@ -182,22 +211,35 @@ async function ingestProjectPRs(
     return result;
   }
 
+  const settled = await loadSettledPullRequests(projectName);
+
   for (const pr of prs) {
     try {
       const prData = transformPullRequest(pr, projectName, context.config.org);
 
-      try {
-        const review = await enrichPRReviewTimestamps(context, pr, projectName);
-        prData.firstReviewAt = review.firstReviewAt;
-        prData.approvedAt = review.approvedAt;
+      // A pull request that was stored after it closed, with its size, will
+      // not change again. Skipping it saves four API calls per pull request
+      // on every run after the first.
+      const settledAt = settled.get(`${prData.repoName}#${prData.prNumber}`);
+      if (settledAt !== undefined && prData.updatedAt <= settledAt) {
+        result.prsUnchanged++;
+        continue;
+      }
 
-        if (review.firstReviewAt !== null || review.approvedAt !== null) {
+      try {
+        const extra = await enrichPullRequest(context, pr, projectName);
+        prData.firstReviewAt = extra.firstReviewAt;
+        prData.approvedAt = extra.approvedAt;
+        prData.changedFiles = extra.changedFiles;
+
+        if (extra.firstReviewAt !== null || extra.approvedAt !== null) {
           result.prsEnriched++;
         }
-        if (review.firstReviewAt !== null) result.prsWithReviews++;
-        if (review.approvedAt !== null) result.prsWithApprovals++;
+        if (extra.firstReviewAt !== null) result.prsWithReviews++;
+        if (extra.approvedAt !== null) result.prsWithApprovals++;
       } catch {
-        // The pull request is still worth storing without review timestamps
+        // The pull request is still worth storing without the extra fields.
+        // It is not settled, so the next run tries again.
         result.enrichmentErrors++;
       }
 
@@ -239,6 +281,7 @@ export async function ingestPullRequests(
     prsEnriched: 0,
     prsWithReviews: 0,
     prsWithApprovals: 0,
+    prsUnchanged: 0,
     enrichmentErrors: 0,
     errors: [],
   };
@@ -261,6 +304,7 @@ export async function ingestPullRequests(
       result.prsEnriched += projectResult.prsEnriched;
       result.prsWithReviews += projectResult.prsWithReviews;
       result.prsWithApprovals += projectResult.prsWithApprovals;
+      result.prsUnchanged += projectResult.prsUnchanged;
       result.enrichmentErrors += projectResult.enrichmentErrors;
       for (const error of projectResult.errors) {
         result.errors.push({ project: projectResult.projectName, ...error });

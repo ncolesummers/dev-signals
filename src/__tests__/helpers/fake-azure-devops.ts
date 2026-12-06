@@ -54,6 +54,12 @@ export interface FakeOrganization {
   /** Reviewers by pull request id */
   reviewers?: Record<number, IdentityRefWithVote[]>;
   /**
+   * Files changed in the latest iteration, by pull request id. Defaults to
+   * 3. The first iteration of every pull request has one file, so a caller
+   * that reads the wrong iteration gets the wrong size.
+   */
+  changedFiles?: Record<number, number>;
+  /**
    * Treat the build listing's minTime as "strictly after" instead of "at or
    * after". The API documentation does not say which it is.
    */
@@ -144,6 +150,52 @@ export function fakeConnection(org: FakeOrganization): {
     },
   };
 
+  const iterationApi = {
+    async getPullRequestIterations(
+      repositoryId: string,
+      pullRequestId: number,
+      projectName: string,
+    ) {
+      record("getPullRequestIterations", [
+        repositoryId,
+        pullRequestId,
+        projectName,
+      ]);
+      return [{ id: 1 }, { id: 2 }];
+    },
+
+    // Pages like the REST API: nextSkip is where the next page starts, and
+    // 0 on the last page.
+    async getPullRequestIterationChanges(
+      repositoryId: string,
+      pullRequestId: number,
+      iterationId: number,
+      projectName: string,
+      top = 100,
+      skip = 0,
+    ) {
+      record("getPullRequestIterationChanges", [
+        repositoryId,
+        pullRequestId,
+        iterationId,
+        projectName,
+        top,
+        skip,
+      ]);
+      const total =
+        iterationId === 2 ? (org.changedFiles?.[pullRequestId] ?? 3) : 1;
+      const end = Math.min(skip + top, total);
+      return {
+        changeEntries: Array.from({ length: end - skip }, (_, i) => ({
+          changeTrackingId: skip + i + 1,
+          item: { path: `/src/file-${skip + i + 1}.ts` },
+        })),
+        nextSkip: end < total ? end : 0,
+        nextTop: end < total ? top : 0,
+      };
+    },
+  };
+
   const buildApi = {
     // Same positional signature as BuildApi.getBuilds. Like the SDK, it
     // never returns a continuation token. It honors the parameters ingestion
@@ -173,7 +225,7 @@ export function fakeConnection(org: FakeOrganization): {
 
   const connection = {
     getCoreApi: async () => coreApi,
-    getGitApi: async () => gitApi,
+    getGitApi: async () => ({ ...gitApi, ...iterationApi }),
     getBuildApi: async () => buildApi,
   } as unknown as WebApi;
 
