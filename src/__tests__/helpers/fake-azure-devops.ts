@@ -9,6 +9,7 @@ import type {
   GitPullRequestSearchCriteria,
   IdentityRefWithVote,
 } from "azure-devops-node-api/interfaces/GitInterfaces";
+import { DEFAULT_DEPLOYMENT_RULE } from "@/lib/ingestion/deployments";
 import type { AzureDevOpsConfig } from "@/lib/ingestion/types";
 
 /**
@@ -26,6 +27,7 @@ export const TEST_CONFIG: AzureDevOpsConfig = {
   requestTimeout: 5000,
   maxRetries: 2,
   rateLimitPerMinute: 1000,
+  deployment: DEFAULT_DEPLOYMENT_RULE,
 };
 
 export interface FakeRepository {

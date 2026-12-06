@@ -16,7 +16,10 @@ import {
   type SeedResult,
   seedDemoDatabase,
 } from "@/lib/demo/seed";
-import { calculateDeploymentFrequency } from "@/lib/metrics/dora-metrics";
+import {
+  calculateDeploymentFrequency,
+  calculateLeadTimeForChanges,
+} from "@/lib/metrics/dora-metrics";
 import { calculateFlakyTestRate } from "@/lib/metrics/flaky-tests";
 import {
   calculatePRCycleTime,
@@ -52,7 +55,14 @@ describe("demo seeding", () => {
   test("writes every generated record", async () => {
     expect(result.pullRequests).toBe(dataset.pullRequests.length);
     expect(result.ciRuns).toBe(dataset.builds.length);
-    expect(result.deployments).toBe(dataset.deployments.length);
+
+    // One deployment per completed run of a deploy pipeline
+    const deployRuns = dataset.builds.filter(
+      ({ build }) =>
+        build.definition?.name?.endsWith("-deploy") && build.finishTime,
+    );
+    expect(result.deployments).toBe(deployRuns.length);
+    expect(await db.$count(deployments)).toBe(deployRuns.length);
 
     const [prs] = await db
       .select({ count: sql<number>`cast(count(*) as integer)` })
@@ -76,15 +86,23 @@ describe("demo seeding", () => {
       })
       .from(pullRequests);
     expect(sizes.lines).toBe(0);
+  });
 
-    const [links] = await db
-      .select({
-        linked: sql<number>`cast(count(*) filter (where jsonb_array_length(${deployments.relatedPRs}::jsonb) > 0) as integer)`,
-        recovered: sql<number>`cast(count(${deployments.recoveredAt}) as integer)`,
-      })
-      .from(deployments);
-    expect(links.linked).toBe(0);
-    expect(links.recovered).toBe(0);
+  test("derives deployments, their pull requests and recoveries from pipeline runs", async () => {
+    const rows = await db.select().from(deployments);
+    expect(
+      rows.every((row) => row.deploymentId.startsWith("azure-pipelines:")),
+    ).toBe(true);
+
+    const linked = rows.filter(
+      (row) => (row.relatedPRs as number[]).length > 0,
+    );
+    expect(linked.length).toBeGreaterThan(rows.length * 0.4);
+
+    const failed = rows.filter((row) => row.isFailed);
+    expect(failed.length).toBeGreaterThan(3);
+    const recovered = failed.filter((row) => row.recoveredAt !== null);
+    expect(recovered.length).toBeGreaterThanOrEqual(failed.length - 1);
   });
 
   test("gives the metric queries data for a full week", async () => {
@@ -101,6 +119,11 @@ describe("demo seeding", () => {
 
     const frequency = await calculateDeploymentFrequency(startDate, endDate);
     expect(frequency.count).toBeGreaterThan(5);
+
+    // A change cannot be deployed before its pull request merges
+    const leadTime = await calculateLeadTimeForChanges(startDate, endDate);
+    expect(leadTime.count).toBeGreaterThan(10);
+    expect(leadTime.p50_hours).toBeGreaterThan(cycle.p50_hours ?? 0);
 
     const flakyRate = await calculateFlakyTestRate(startDate, endDate);
     expect(flakyRate).toBeGreaterThan(0);

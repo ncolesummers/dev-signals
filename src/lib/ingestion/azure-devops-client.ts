@@ -13,6 +13,7 @@ import * as azdev from "azure-devops-node-api";
 import type { TeamProjectReference } from "azure-devops-node-api/interfaces/CoreInterfaces";
 import pRetry, { AbortError } from "p-retry";
 import { z } from "zod";
+import { DEFAULT_DEPLOYMENT_RULE } from "./deployments";
 import type { AzureDevOpsConfig, IngestionContext } from "./types";
 
 // ============================================================================
@@ -43,6 +44,8 @@ const AzureDevOpsEnvSchema = z.object({
     .refine((val) => val >= 0 && val <= 10, {
       message: "Max retries must be between 0 and 10",
     }),
+  AZURE_DEVOPS_DEPLOY_PIPELINES: z.string().optional(),
+  AZURE_DEVOPS_DEPLOY_BRANCHES: z.string().optional(),
   AZURE_DEVOPS_RATE_LIMIT_PER_MIN: z
     .string()
     .optional()
@@ -130,6 +133,18 @@ function getRateLimiter(config: AzureDevOpsConfig): RateLimiter {
 // ============================================================================
 
 /**
+ * Parses a comma-separated setting. Unset means "use the default"; set but
+ * empty means an empty list, which is how a rule is switched off.
+ */
+function listOr(value: string | undefined, fallback: string[]): string[] {
+  if (value === undefined) return fallback;
+  return value
+    .split(",")
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+}
+
+/**
  * Get and validate Azure DevOps configuration from environment variables
  *
  * @throws {z.ZodError} If environment variables are invalid
@@ -149,6 +164,16 @@ export function getAzureDevOpsConfig(): AzureDevOpsConfig {
     requestTimeout: env.AZURE_DEVOPS_REQUEST_TIMEOUT,
     maxRetries: env.AZURE_DEVOPS_MAX_RETRIES,
     rateLimitPerMinute: env.AZURE_DEVOPS_RATE_LIMIT_PER_MIN,
+    deployment: {
+      pipelines: listOr(
+        env.AZURE_DEVOPS_DEPLOY_PIPELINES,
+        DEFAULT_DEPLOYMENT_RULE.pipelines,
+      ),
+      branches: listOr(
+        env.AZURE_DEVOPS_DEPLOY_BRANCHES,
+        DEFAULT_DEPLOYMENT_RULE.branches,
+      ),
+    },
   };
 }
 

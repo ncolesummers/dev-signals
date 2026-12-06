@@ -14,6 +14,7 @@
 
 import { sql } from "drizzle-orm";
 import { db } from "@/lib/db/client";
+import { rowsOf } from "@/lib/db/rows";
 import { ciRuns } from "@/lib/db/schema";
 import { INGESTION_WINDOW_DAYS } from "./types";
 
@@ -72,7 +73,7 @@ export async function detectFlakyRuns(now: Date = new Date()): Promise<number> {
     returning id
   `);
 
-  const marked = Array.isArray(result) ? result.length : result.rows.length;
+  const marked = rowsOf(result).length;
   console.log(`[Flaky Detection] Marked ${marked} runs as flaky`);
   return marked;
 }

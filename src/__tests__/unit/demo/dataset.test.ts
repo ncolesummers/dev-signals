@@ -18,16 +18,33 @@ describe("generateDemoDataset", () => {
     expect(again).toEqual(dataset);
   });
 
-  test("produces the same data at any time within a day, up to that time", () => {
-    const earlier = generateDemoDataset({
-      now: new Date("2026-03-12T09:00:00Z"),
-    });
-    const earlierIds = earlier.pullRequests.map((p) => p.pr.pullRequestId);
-    const laterIds = new Set(
-      dataset.pullRequests.map((p) => p.pr.pullRequestId),
+  // A day's events come from that day's own seed, so running the demo later
+  // adds to the history without reshuffling it.
+  test("generates the same events however late in the day it runs", () => {
+    const morning = new Date("2026-03-12T09:00:00Z");
+    const earlier = generateDemoDataset({ now: morning });
+
+    // Pull requests that were already closed by the morning are unchanged
+    const closedByMorning = (p: (typeof dataset.pullRequests)[number]) =>
+      p.pr.closedDate !== undefined && p.pr.closedDate <= morning;
+    expect(earlier.pullRequests.filter(closedByMorning)).toEqual(
+      dataset.pullRequests.filter(closedByMorning),
     );
-    // Everything that existed in the morning still exists in the afternoon
-    expect(earlierIds.every((id) => laterIds.has(id))).toBe(true);
+    expect(earlier.pullRequests.filter(closedByMorning).length).toBeGreaterThan(
+      300,
+    );
+
+    // So are pipeline runs that had finished by the morning
+    const finishedByMorning = (b: (typeof dataset.builds)[number]) =>
+      b.build.finishTime !== undefined && b.build.finishTime <= morning;
+    expect(earlier.builds.filter(finishedByMorning)).toEqual(
+      dataset.builds.filter(finishedByMorning),
+    );
+
+    // And the afternoon has strictly more history
+    expect(dataset.pullRequests.length).toBeGreaterThan(
+      earlier.pullRequests.length,
+    );
   });
 
   test("changes when the seed changes", () => {
@@ -46,7 +63,14 @@ describe("generateDemoDataset", () => {
       expect(prs.length).toBeLessThan(project.prsPerWeek * weeks * 1.4);
     }
     expect(dataset.builds.length).toBeGreaterThan(dataset.pullRequests.length);
-    expect(dataset.deployments.length).toBeGreaterThan(50);
+
+    const deployRuns = dataset.builds.filter(({ build }) =>
+      build.definition?.name?.endsWith("-deploy"),
+    );
+    expect(deployRuns.length).toBeGreaterThan(50);
+    for (const { build } of deployRuns) {
+      expect(build.sourceBranch).toBe("refs/heads/main");
+    }
   });
 
   test("never generates anything after now", () => {
@@ -65,11 +89,6 @@ describe("generateDemoDataset", () => {
       if (build.finishTime) {
         expect(build.finishTime.getTime()).toBeLessThanOrEqual(limit);
       }
-    }
-    for (const deployment of dataset.deployments) {
-      expect(new Date(deployment.deployedAt).getTime()).toBeLessThanOrEqual(
-        limit,
-      );
     }
   });
 
@@ -116,6 +135,42 @@ describe("generateDemoDataset", () => {
     }
   });
 
+  test("follows a failed deployment with one that succeeds", () => {
+    const deployRuns = dataset.builds
+      .filter(({ build }) => build.definition?.name?.endsWith("-deploy"))
+      .map(({ build }) => build);
+    const failures = deployRuns.filter((build) => build.result === 8);
+    expect(failures.length).toBeGreaterThan(3);
+
+    // The newest failure may not have been fixed yet
+    const recovered = failures.filter((failure) =>
+      deployRuns.some(
+        (build) =>
+          build.result === 2 &&
+          build.definition?.name === failure.definition?.name &&
+          (build.startTime ?? 0) > (failure.startTime ?? 0),
+      ),
+    );
+    expect(recovered.length).toBeGreaterThanOrEqual(failures.length - 1);
+  });
+
+  test("records an approval as a vote after the first review", () => {
+    const approved = dataset.pullRequests.filter(({ reviewers }) =>
+      reviewers.some((reviewer) => reviewer.vote === 10),
+    );
+    expect(approved.length).toBeGreaterThan(100);
+    for (const { pr, threads } of approved) {
+      const [review, vote] = threads;
+      expect(vote.properties?.CodeReviewThreadType?.$value).toBe("VoteUpdate");
+      expect(vote.publishedDate?.getTime()).toBeGreaterThanOrEqual(
+        review.publishedDate?.getTime() ?? Number.POSITIVE_INFINITY,
+      );
+      expect(vote.publishedDate?.getTime()).toBeLessThanOrEqual(
+        pr.closedDate?.getTime() ?? 0,
+      );
+    }
+  });
+
   test("gives every pull request a unique id", () => {
     const ids = dataset.pullRequests.map((p) => p.pr.pullRequestId);
     expect(new Set(ids).size).toBe(ids.length);
@@ -149,10 +204,10 @@ describe("generateDemoDataset", () => {
         expect(reviewer.uniqueName).toEndWith("@demo-org.example");
       }
     }
-    for (const deployment of dataset.deployments) {
-      expect(deployment.orgName).toBe(DEMO_ORG);
-      expect(projects.has(deployment.projectName)).toBe(true);
-      expect(deployment.deployedBy).toBe("release-pipeline");
+    for (const { projectName, build } of dataset.builds) {
+      expect(projects.has(projectName)).toBe(true);
+      expect(repos.has(build.repository?.name ?? "")).toBe(true);
+      expect(build.requestedFor).toBeUndefined();
     }
   });
 });

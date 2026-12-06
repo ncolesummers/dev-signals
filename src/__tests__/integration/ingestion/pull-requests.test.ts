@@ -5,9 +5,11 @@ import {
   PullRequestStatus,
   PullRequestTimeRangeType,
 } from "azure-devops-node-api/interfaces/GitInterfaces";
-import { pullRequests } from "@/lib/db/schema";
+import { asc } from "drizzle-orm";
+import { ciRuns, deployments, pullRequests } from "@/lib/db/schema";
 import { testDb as db, initializeTestSchema } from "@/lib/db/test-client";
 import { ingestPullRequests } from "@/lib/ingestion/azure-devops";
+import { transformCIRun } from "@/lib/ingestion/transformers/transform-ci-run";
 import {
   type FakeOrganization,
   fakeConnection,
@@ -18,6 +20,7 @@ import {
   createComment,
   createThread,
 } from "../../unit/ingestion/fixtures/azure-devops-api-responses";
+import { createSuccessfulBuild } from "../../unit/ingestion/fixtures/azure-pipelines-api-responses";
 
 // Runs the real pull request ingestion against a fake Azure DevOps
 // connection and a PGlite database.
@@ -82,6 +85,8 @@ describe("ingestPullRequests", () => {
   });
 
   beforeEach(async () => {
+    await db.delete(deployments);
+    await db.delete(ciRuns);
     await db.delete(pullRequests);
   });
 
@@ -114,6 +119,12 @@ describe("ingestPullRequests", () => {
       prsWithApprovals: 0,
       enrichmentErrors: 0,
       errors: [],
+      deployments: {
+        deployments: 0,
+        deploymentsAdded: 0,
+        pullRequestsLinked: 0,
+        failuresRecovered: 0,
+      },
     });
     const rows = await db.select().from(pullRequests);
     expect(
@@ -205,6 +216,46 @@ describe("ingestPullRequests", () => {
     expect(result.prsWithReviews).toBe(0);
     const [row] = await db.select().from(pullRequests);
     expect(row.firstReviewAt).toBeNull();
+  });
+
+  test("links a newly merged pull request to the deployment that shipped it", async () => {
+    // Two deployments are already stored from an earlier pipeline ingestion
+    const deployRun = (id: number, hours: number) =>
+      transformCIRun(
+        createSuccessfulBuild({
+          id,
+          definition: { id: 9, name: "service-deploy" },
+          repository: { id: REPO_ID, name: "service", type: "TfsGit" },
+          sourceBranch: "refs/heads/main",
+          startTime: hoursAgo(hours),
+          finishTime: hoursAgo(hours - 0.25),
+        }),
+        "project-a",
+        "test-org",
+      );
+    await db.insert(ciRuns).values([deployRun(1, 30), deployRun(2, 10)]);
+
+    const { run } = ingest(
+      organization([
+        pullRequest(7, {
+          status: PullRequestStatus.Completed,
+          closedDate: hoursAgo(20),
+        }),
+      ]),
+    );
+    const result = await run();
+
+    expect(result.deployments).toEqual({
+      deployments: 2,
+      deploymentsAdded: 2,
+      pullRequestsLinked: 1,
+      failuresRecovered: 0,
+    });
+    const rows = await db
+      .select()
+      .from(deployments)
+      .orderBy(asc(deployments.startedAt));
+    expect(rows.map((row) => row.relatedPRs)).toEqual([[], [7]]);
   });
 
   test("writes nothing when run again over the same pull requests", async () => {

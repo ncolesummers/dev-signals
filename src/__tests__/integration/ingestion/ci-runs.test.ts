@@ -1,7 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { BuildQueryOrder } from "azure-devops-node-api/interfaces/BuildInterfaces";
 import { eq } from "drizzle-orm";
-import { ciRuns } from "@/lib/db/schema";
+import { ciRuns, deployments } from "@/lib/db/schema";
 import { testDb as db, initializeTestSchema } from "@/lib/db/test-client";
 import { ingestCIRuns } from "@/lib/ingestion/azure-pipelines";
 import {
@@ -59,6 +59,7 @@ describe("ingestCIRuns", () => {
   });
 
   beforeEach(async () => {
+    await db.delete(deployments);
     await db.delete(ciRuns);
   });
 
@@ -79,6 +80,12 @@ describe("ingestCIRuns", () => {
       runsUpdated: 0,
       flakyRunsDetected: 0,
       errors: [],
+      deployments: {
+        deployments: 0,
+        deploymentsAdded: 0,
+        pullRequestsLinked: 0,
+        failuresRecovered: 0,
+      },
     });
     const rows = await db.select().from(ciRuns);
     expect(rows.map((row) => row.runId).sort()).toEqual([
@@ -299,6 +306,66 @@ describe("ingestCIRuns", () => {
 
     const [row] = await db.select().from(ciRuns);
     expect(row.prNumber).toBe(482);
+  });
+
+  test("derives deployments from the stored runs of a deploy pipeline", async () => {
+    const deploy = (id: number, minutesAgo: number) =>
+      createSuccessfulBuild({
+        id,
+        definition: { id: 9, name: "service-deploy" },
+        sourceBranch: "refs/heads/main",
+        sourceVersion: id.toString(16).padStart(40, "0"),
+        queueTime: at(minutesAgo),
+        startTime: at(minutesAgo),
+        finishTime: at(minutesAgo - 5),
+      });
+    const { run } = ingest({
+      projects: [
+        {
+          name: "project-a",
+          builds: [...builds(2), deploy(10, 90), deploy(11, 30)],
+        },
+      ],
+    });
+
+    const result = await run();
+
+    expect(result.deployments).toEqual({
+      deployments: 2,
+      deploymentsAdded: 2,
+      pullRequestsLinked: 0,
+      failuresRecovered: 0,
+    });
+    expect(await db.$count(deployments)).toBe(2);
+  });
+
+  test("honors the configured deploy pipeline names", async () => {
+    const { run } = ingest(
+      {
+        projects: [
+          {
+            name: "project-a",
+            builds: [
+              createSuccessfulBuild({
+                id: 1,
+                definition: { id: 9, name: "ship-it" },
+                sourceBranch: "refs/heads/trunk",
+                queueTime: at(30),
+                startTime: at(30),
+              }),
+            ],
+          },
+        ],
+      },
+      {
+        ...TEST_CONFIG,
+        deployment: { pipelines: ["ship-*"], branches: ["trunk"] },
+      },
+    );
+
+    const result = await run();
+
+    expect(result.deployments?.deployments).toBe(1);
   });
 
   test("skips excluded projects without calling the API for them", async () => {
