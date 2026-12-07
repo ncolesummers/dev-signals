@@ -6,6 +6,8 @@ on:
 
 jobs:
   cleanup:
+    # Skipped unless Neon is in use. See preview.yml.
+    if: vars.USE_NEON_DATABASE == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read

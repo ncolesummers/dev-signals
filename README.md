@@ -105,9 +105,9 @@ CI runs lint, type checking, all Bun test suites with a 60% per-file coverage th
 
 ## Deployment
 
-The app is built for Vercel with a Neon Postgres database. Pull requests that change the schema get an isolated Neon branch with the migrations applied. Merging to `main` applies migrations to the production database before deploying. [.github/MIGRATIONS.md](./.github/MIGRATIONS.md) describes that workflow.
+The app is built for Vercel with a Neon Postgres database. Merging to `main` deploys to Vercel. The database steps are opt-in: when the repository variable `USE_NEON_DATABASE` is `true`, pull requests that change the schema get an isolated Neon branch with the migrations applied, and merging to `main` applies migrations to the production database before deploying. The variable is not set in this repository, so those steps are currently skipped. [.github/MIGRATIONS.md](./.github/MIGRATIONS.md) describes that workflow.
 
-The hosted demo is that Vercel deployment with `DEMO_MODE=true` set for production, so it serves synthetic data and never connects to the database. The scheduled ingestion calls are rejected there, because no cron secret is configured.
+The hosted demo is that Vercel deployment with `DEMO_MODE=true` set for production, so it serves synthetic data and never connects to a database. The scheduled ingestion calls are rejected there, because no cron secret is configured.
 
 ## License
 

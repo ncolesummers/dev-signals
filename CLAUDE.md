@@ -189,7 +189,9 @@ Migrations run in GitHub Actions, not when the app starts, so serverless instanc
 
 To change the schema: edit `src/lib/db/schema.ts`, run `bun run drizzle-kit generate`, and commit the generated SQL with the schema change. `.github/MIGRATIONS.md` covers breaking changes and rollback.
 
-Required GitHub secrets: `NEON_API_KEY`, `NEON_PROJECT_ID`, `PRODUCTION_DATABASE_URL`, `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`.
+The Neon steps are opt-in. `preview.yml`, `cleanup.yml` and the migration step of `production.yml` run only when the repository variable `USE_NEON_DATABASE` is `true`. It is not set, because the hosted deployment runs in demo mode with no database, so merging to `main` only deploys.
+
+Required GitHub secrets: `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`. With `USE_NEON_DATABASE` enabled, also `NEON_API_KEY`, `NEON_PROJECT_ID` and `PRODUCTION_DATABASE_URL`.
 
 ### Code organization
 
