@@ -390,6 +390,43 @@ describe("DashboardPage", () => {
     );
   });
 
+  test("stops loading when the selection returns to data it already holds", async () => {
+    const user = userEvent.setup();
+    render(<DashboardPage />);
+    await screen.findByText(/across all projects/);
+
+    // The project request never answers
+    respond = () => new Promise(() => {});
+    await chooseProject(user, "payments");
+    // The previous figures stay on screen, marked as busy
+    const busy = () => document.querySelector('[aria-busy="true"]');
+    await waitFor(() => expect(busy()).not.toBeNull());
+
+    await chooseProject(user, "All projects");
+
+    await waitFor(() => expect(busy()).toBeNull());
+    expect(screen.getByText(/across all projects/)).toBeInTheDocument();
+    expect(screen.getAllByRole("slider")).toHaveLength(6);
+  });
+
+  test("clears a selection's error when the selection returns to data it already holds", async () => {
+    console.error = () => {};
+    const user = userEvent.setup();
+    render(<DashboardPage />);
+    await screen.findByText(/across all projects/);
+
+    respond = () => new Response("nope", { status: 500 });
+    await chooseProject(user, "payments");
+    await screen.findByRole("alert");
+
+    await chooseProject(user, "All projects");
+
+    await waitFor(() =>
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument(),
+    );
+    expect(screen.getAllByRole("article")).toHaveLength(8);
+  });
+
   test("ignores a response for a selection that has since changed", async () => {
     const user = userEvent.setup();
     const pending: Record<string, (value: Response) => void> = {};

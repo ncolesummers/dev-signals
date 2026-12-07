@@ -76,7 +76,15 @@ export function useWeeklyMetrics(
     // The opening view's response names its week, and the page then selects
     // that week. The data already on screen is the answer to that selection,
     // so it is not requested a second time.
-    if (loaded.current === selectionKey(endWeek, project, attempt)) return;
+    //
+    // The same happens when a selection is abandoned for the one on screen.
+    // The abandoned request was aborted and will never report back, so its
+    // loading state and any error it left are cleared here.
+    if (loaded.current === selectionKey(endWeek, project, attempt)) {
+      setIsLoading(false);
+      setError(null);
+      return;
+    }
 
     const controller = new AbortController();
 

@@ -75,9 +75,13 @@ jobs:
             exit 1
           fi
 
+          # x-vercel-id names the edge region that answered and x-vercel-cache
+          # says whether the answer came from the cache
           for path in /api/health /dashboard /api/metrics/weekly/latest/12; do
             curl --fail --silent --show-error --retry 2 --max-time 60 \
-              --output /dev/null --write-out "%{http_code} %{time_total}s $path\n" "$site$path"
+              --output /dev/null \
+              --write-out "%{http_code} %{time_total}s $path cache=%header{x-vercel-cache} id=%header{x-vercel-id}\n" \
+              "$site$path"
           done
         env:
           GH_TOKEN: ${{ github.token }}

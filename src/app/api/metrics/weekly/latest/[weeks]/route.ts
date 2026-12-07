@@ -65,18 +65,14 @@ export async function GET(
   // end-to-end tests pin. Everywhere else "now" is the real time.
   const end = getLastCompleteWeek(isDemoMode() ? resolveDemoNow() : new Date());
 
-  try {
-    const [weeks, projects] = await Promise.all([
-      calculateWeeklySeries(end, parsed.data),
-      listProjects(),
-    ]);
+  // A failure is thrown, not answered with a 500 response. A response would
+  // be stored like any other and served to every visitor for the next hour.
+  // An error is not stored: the previous good copy stays in use, or, when
+  // there is none, the next request tries again.
+  const [weeks, projects] = await Promise.all([
+    calculateWeeklySeries(end, parsed.data),
+    listProjects(),
+  ]);
 
-    return NextResponse.json({ end, project: null, projects, weeks });
-  } catch (error) {
-    console.error("[API] Error calculating the latest weekly metrics:", error);
-    return NextResponse.json(
-      { error: "Failed to calculate weekly metrics" },
-      { status: 500 },
-    );
-  }
+  return NextResponse.json({ end, project: null, projects, weeks });
 }

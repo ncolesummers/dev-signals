@@ -105,22 +105,15 @@ describe("GET /api/metrics/weekly/latest/[weeks]", () => {
     expect(body.details).toEqual([{ parameter: "weeks", message }]);
   });
 
-  test("answers 500 without leaking the cause when the query fails", async () => {
-    const error = spyOn(console, "error").mockImplementation(() => {});
+  test("throws when the query fails, so that the failure is not cached as a response", async () => {
     const failing = spyOn(
       weeklySeries,
       "calculateWeeklySeries",
-    ).mockRejectedValue(new Error("connection refused at 10.0.0.5"));
+    ).mockRejectedValue(new Error("connection refused"));
 
-    const response = await getLatest("12");
-
-    expect(response.status).toBe(500);
-    expect(await response.json()).toEqual({
-      error: "Failed to calculate weekly metrics",
-    });
+    await expect(getLatest("12")).rejects.toThrow("connection refused");
 
     failing.mockRestore();
-    error.mockRestore();
   });
 
   test("is configured to be cached and regenerated hourly, and not built ahead of time", () => {
