@@ -103,7 +103,7 @@ function firstReviewerCommentAt(
 
 function earliest(times: Date[]): Date | null {
   if (times.length === 0) return null;
-  return times.reduce((min, time) => (time < min ? time : min));
+  return new Date(Math.min(...times.map((time) => time.getTime())));
 }
 
 /**
