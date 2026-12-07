@@ -46,9 +46,14 @@ jobs:
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
 
-      # Check the public site after the deploy. The weekly request is the one
-      # the dashboard makes when it opens, so in demo mode this also puts a
-      # copy in the CDN cache before the first visitor arrives.
+      # Check the public site after the deploy. The public address switches
+      # to a new deployment a little after the deploy command returns, so
+      # wait until the health endpoint reports the deployment made above.
+      # Otherwise these requests can pass against the previous one.
+      #
+      # The weekly request is the one the dashboard makes when it opens, so
+      # in demo mode this also puts a copy in the CDN cache before the first
+      # visitor arrives.
       - name: Smoke test the public site
         run: |
           site=$(gh api "repos/$GITHUB_REPOSITORY" --jq '.homepage // ""')
@@ -57,6 +62,18 @@ jobs:
             echo "The repository has no homepage URL set. Skipping."
             exit 0
           fi
+
+          expected=${DEPLOYMENT_URL#https://}
+          for attempt in $(seq 1 24); do
+            serving=$(curl --silent --max-time 20 "$site/api/health" | jq -r '.deployment // ""' || true)
+            [ "$serving" = "$expected" ] && break
+            sleep 5
+          done
+          if [ "$serving" != "$expected" ]; then
+            echo "::error::$site is serving '$serving', not the new deployment '$expected'"
+            exit 1
+          fi
+
           last_week=$(date -u -d '7 days ago' +%G-W%V)
           for path in /api/health /dashboard "/api/metrics/weekly?end=$last_week&weeks=12"; do
             curl --fail --silent --show-error --retry 2 --max-time 60 \
@@ -64,6 +81,7 @@ jobs:
           done
         env:
           GH_TOKEN: ${{ github.token }}
+          DEPLOYMENT_URL: ${{ steps.vercel-deploy.outputs.url }}
 
       # Log successful deployment
       - name: Deployment Summary
