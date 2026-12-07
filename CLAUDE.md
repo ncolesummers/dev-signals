@@ -165,7 +165,9 @@ Three tables in `src/lib/db/schema.ts`: `pull_requests`, `ci_runs` and `deployme
 `src/lib/db/client.ts` exports a single `db`. `resolveDatabaseMode` in `environment.ts` picks what backs it:
 
 - `test`: under a test runner, an empty in-memory PGlite database (`test-client.ts`).
-- `demo`: with `DEMO_MODE=true`, an in-memory PGlite database that `src/instrumentation.ts` seeds at startup. Demo mode wins over `DATABASE_URL`.
+- `demo`: with `DEMO_MODE=true`, an in-memory PGlite database. It is seeded the first time `src/lib/db/client.ts` is imported (`src/lib/db/prepare.ts`), not at server start, because on Vercel the page and the API run as separate processes and each would otherwise build its own database. Demo mode wins over `DATABASE_URL`.
+
+Application code imports `db` from `@/lib/db/client`. Only code that runs during seeding (`src/lib/demo/seed.ts`, `src/lib/ingestion/flaky-detection.ts`, `src/lib/ingestion/deployments.ts`) imports the raw handle from `@/lib/db/connection`; importing the client there would deadlock.
 - `postgres`: otherwise, the database in `DATABASE_URL`.
 
 Both PGlite modes build their schema by applying the files in `drizzle/migrations` (`pglite.ts`).
