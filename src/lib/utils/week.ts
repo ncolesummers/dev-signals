@@ -133,6 +133,17 @@ export function isValidWeekIdentifier(weekIdentifier: string): boolean {
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 
 /**
+ * The most recent week that has finished: the one before the week `now`
+ * falls in. Dashboards open on it because the current week is partial.
+ *
+ * @example
+ * getLastCompleteWeek(new Date("2026-03-12T15:00:00Z")) // "2026-W10"
+ */
+export function getLastCompleteWeek(now: Date = new Date()): string {
+  return shiftWeek(getWeekIdentifier(now), -1);
+}
+
+/**
  * The week `delta` weeks after the given one (before it, when negative).
  *
  * Works by date arithmetic, so it is right across year boundaries and in

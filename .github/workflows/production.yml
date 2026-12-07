@@ -51,9 +51,10 @@ jobs:
       # wait until the health endpoint reports the deployment made above.
       # Otherwise these requests can pass against the previous one.
       #
-      # The weekly request is the one the dashboard makes when it opens, so
-      # in demo mode this also puts a copy in the CDN cache before the first
-      # visitor arrives.
+      # The last request is the one the dashboard makes when it opens. Its
+      # response is generated on first request and then served from the
+      # cache, so asking for it here means no visitor waits for that first
+      # generation.
       - name: Smoke test the public site
         run: |
           site=$(gh api "repos/$GITHUB_REPOSITORY" --jq '.homepage // ""')
@@ -74,10 +75,13 @@ jobs:
             exit 1
           fi
 
-          last_week=$(date -u -d '7 days ago' +%G-W%V)
-          for path in /api/health /dashboard "/api/metrics/weekly?end=$last_week&weeks=12"; do
+          # x-vercel-id names the edge region that answered and x-vercel-cache
+          # says whether the answer came from the cache
+          for path in /api/health /dashboard /api/metrics/weekly/latest/12; do
             curl --fail --silent --show-error --retry 2 --max-time 60 \
-              --output /dev/null --write-out "%{http_code} %{time_total}s $path\n" "$site$path"
+              --output /dev/null \
+              --write-out "%{http_code} %{time_total}s $path cache=%header{x-vercel-cache} id=%header{x-vercel-id}\n" \
+              "$site$path"
           done
         env:
           GH_TOKEN: ${{ github.token }}

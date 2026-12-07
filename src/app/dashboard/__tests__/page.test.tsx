@@ -98,16 +98,38 @@ async function chooseProject(
   user: ReturnType<typeof userEvent.setup>,
   project: string,
 ) {
-  await user.click(screen.getByRole("combobox", { name: "Project" }));
+  // Found, not got: right after a choice the list is still closing, and
+  // the rest of the page is hidden from assistive technology until it has
+  await user.click(await screen.findByRole("combobox", { name: "Project" }));
   await user.click(await screen.findByRole("option", { name: project }));
 }
 
 describe("DashboardPage", () => {
-  test("requests twelve weeks ending with the last complete week", async () => {
+  test("opens by asking the server for the latest twelve weeks", async () => {
     render(<DashboardPage />);
 
     await waitFor(() => expect(requests).toHaveLength(1));
-    expect(requests[0]).toBe(`/api/metrics/weekly?end=${LAST_WEEK}&weeks=12`);
+    expect(requests[0]).toBe("/api/metrics/weekly/latest/12");
+  });
+
+  test("selects the week the server names, without asking for it again", async () => {
+    // A week the browser's own clock would never pick
+    respond = () => json(response({ end: "2031-W07" }));
+    render(<DashboardPage />);
+
+    await screen.findByText(/^Showing metrics for 2031-W07/);
+    expect(screen.getByRole("combobox", { name: /week/i })).toBeInTheDocument();
+    // Give a second request the chance to happen before counting
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(requests).toEqual(["/api/metrics/weekly/latest/12"]);
+  });
+
+  test("offers no week or project to choose until the opening view has loaded", async () => {
+    respond = () => new Promise(() => {});
+    render(<DashboardPage />);
+
+    await waitFor(() => expect(requests).toHaveLength(1));
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
   });
 
   test("shows a spinner in every card until the data arrives", async () => {
@@ -321,6 +343,87 @@ describe("DashboardPage", () => {
 
     await screen.findByText(/^Showing metrics for/);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getAllByRole("article")).toHaveLength(8);
+    // The failed opening view is what gets retried
+    expect(requests).toEqual([
+      "/api/metrics/weekly/latest/12",
+      "/api/metrics/weekly/latest/12",
+    ]);
+  });
+
+  test("retries a failed selection, not the opening view", async () => {
+    console.error = () => {};
+    const user = userEvent.setup();
+    render(<DashboardPage />);
+    await screen.findByText(/across all projects/);
+
+    respond = () => new Response("nope", { status: 500 });
+    await chooseProject(user, "payments");
+    await screen.findByRole("alert");
+
+    respond = () => json(response({ project: "payments" }));
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+
+    await screen.findByText(/in payments\./);
+    const selection = `/api/metrics/weekly?end=${LAST_WEEK}&weeks=12&project=payments`;
+    expect(requests.slice(1)).toEqual([selection, selection]);
+  });
+
+  test("going back to all projects asks the query endpoint for the selected week", async () => {
+    const user = userEvent.setup();
+    respond = (url) =>
+      json(
+        response({
+          project: url.includes("project=payments") ? "payments" : null,
+        }),
+      );
+    render(<DashboardPage />);
+    await screen.findByText(/across all projects/);
+
+    await chooseProject(user, "payments");
+    await screen.findByText(/in payments\./);
+    await chooseProject(user, "All projects");
+
+    await screen.findByText(/across all projects/);
+    expect(requests.at(-1)).toBe(
+      `/api/metrics/weekly?end=${LAST_WEEK}&weeks=12`,
+    );
+  });
+
+  test("stops loading when the selection returns to data it already holds", async () => {
+    const user = userEvent.setup();
+    render(<DashboardPage />);
+    await screen.findByText(/across all projects/);
+
+    // The project request never answers
+    respond = () => new Promise(() => {});
+    await chooseProject(user, "payments");
+    // The previous figures stay on screen, marked as busy
+    const busy = () => document.querySelector('[aria-busy="true"]');
+    await waitFor(() => expect(busy()).not.toBeNull());
+
+    await chooseProject(user, "All projects");
+
+    await waitFor(() => expect(busy()).toBeNull());
+    expect(screen.getByText(/across all projects/)).toBeInTheDocument();
+    expect(screen.getAllByRole("slider")).toHaveLength(6);
+  });
+
+  test("clears a selection's error when the selection returns to data it already holds", async () => {
+    console.error = () => {};
+    const user = userEvent.setup();
+    render(<DashboardPage />);
+    await screen.findByText(/across all projects/);
+
+    respond = () => new Response("nope", { status: 500 });
+    await chooseProject(user, "payments");
+    await screen.findByRole("alert");
+
+    await chooseProject(user, "All projects");
+
+    await waitFor(() =>
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument(),
+    );
     expect(screen.getAllByRole("article")).toHaveLength(8);
   });
 

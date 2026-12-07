@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   formatWeekRange,
   getCurrentWeek,
+  getLastCompleteWeek,
   getWeekBoundaries,
   getWeekIdentifier,
   isValidWeekIdentifier,
@@ -248,6 +249,21 @@ describe("isValidWeekIdentifier and 53-week years", () => {
   test("rejects week 53 in years that have 52", () => {
     expect(isValidWeekIdentifier("2025-W53")).toBe(false);
     expect(isValidWeekIdentifier("2027-W53")).toBe(false);
+  });
+});
+
+describe("getLastCompleteWeek", () => {
+  test.each([
+    ["a Thursday", "2026-03-12T15:00:00Z", "2026-W10"],
+    ["the first moment of a Monday", "2026-03-09T00:00:00Z", "2026-W10"],
+    ["the last moment of a Sunday", "2026-03-08T23:59:59Z", "2026-W09"],
+    ["the first week of a year", "2027-01-05T12:00:00Z", "2026-W53"],
+  ])("on %s", (_label, now, expected) => {
+    expect(getLastCompleteWeek(new Date(now))).toBe(expected);
+  });
+
+  test("defaults to the real clock", () => {
+    expect(getLastCompleteWeek()).toBe(shiftWeek(getCurrentWeek(), -1));
   });
 });
 

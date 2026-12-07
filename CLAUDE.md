@@ -126,7 +126,7 @@ If MCP endpoint is not available:
 1. **Ingestion** (`src/lib/ingestion/`): reads pull requests and pipeline builds from the Azure DevOps REST API and upserts them.
 2. **Calculation** (`src/lib/metrics/`): computes each metric in SQL for a date range, on demand. There is no batch aggregation.
 3. **API** (`src/app/api/`): one route per metric, keyed by ISO week, plus ingestion triggers and a deployment recording endpoint.
-4. **Dashboard** (`src/app/dashboard/`): client-rendered page that reads `GET /api/metrics/weekly` and draws metric cards and SVG charts. Chart geometry is pure functions in `src/lib/charts/`, and card statuses and formatting are in `src/lib/dashboard/`.
+4. **Dashboard** (`src/app/dashboard/`): client-rendered page that draws metric cards and SVG charts. It opens with `GET /api/metrics/weekly/latest/12`, a statically cached route that is regenerated at most hourly and where the server picks the last complete week, then uses `GET /api/metrics/weekly` for any other week or project. Chart geometry is pure functions in `src/lib/charts/`, and card statuses and formatting are in `src/lib/dashboard/`.
 
 ### Ingestion
 

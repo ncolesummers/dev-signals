@@ -382,10 +382,51 @@ test.describe("dashboard accessibility", () => {
   });
 });
 
+test.describe("dashboard opening view", () => {
+  test("loads from the cacheable endpoint with one request, and matches the query endpoint", async ({
+    page,
+  }) => {
+    const metricsRequests: string[] = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (url.pathname.startsWith("/api/metrics/")) {
+        metricsRequests.push(url.pathname + url.search);
+      }
+    });
+
+    await page.goto("/dashboard");
+    await loaded(page);
+
+    expect(metricsRequests).toEqual(["/api/metrics/weekly/latest/12"]);
+
+    // The server chose the same week the tests expect, and returns the same
+    // figures the query endpoint gives for it
+    const latest = await (
+      await page.request.get("/api/metrics/weekly/latest/12")
+    ).json();
+    const { selected: _selected, ...queried } = await weeklyMetrics(
+      page,
+      LAST_WEEK,
+    );
+    expect(latest).toEqual(queried);
+  });
+
+  test("rejects a number of weeks outside the allowed range", async ({
+    page,
+  }) => {
+    for (const weeks of ["0", "27", "many"]) {
+      const response = await page.request.get(
+        `/api/metrics/weekly/latest/${weeks}`,
+      );
+      expect(response.status()).toBe(400);
+    }
+  });
+});
+
 test.describe("dashboard when the API is unavailable", () => {
   test("shows one error with a retry, and recovers", async ({ page }) => {
     let failing = true;
-    await page.route("**/api/metrics/weekly*", (route) =>
+    await page.route("**/api/metrics/weekly**", (route) =>
       failing ? route.abort("failed") : route.continue(),
     );
 
