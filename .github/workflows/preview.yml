@@ -67,18 +67,15 @@ jobs:
         uses: actions/github-script@v7
         with:
           script: |
-            const comment = `## 🚀 Preview Deployment Ready
+            // The database host is left out on purpose. Pull request
+            // comments on a public repository are public.
+            const comment = `## Preview deployment ready
 
             **Preview URL:** ${{ steps.vercel-deploy.outputs.preview-url }}
 
-            **Database:**
-            - Branch: \`preview/pr-${{ github.event.pull_request.number }}\`
-            - Endpoint: \`${{ steps.neon-branch.outputs.host }}\`
-            - Database: \`${{ steps.neon-branch.outputs.db_name }}\`
+            **Database:** Neon branch \`preview/pr-${{ github.event.pull_request.number }}\`, with migrations applied.
 
-            **Migrations:** ✅ Applied successfully
-
-            This preview environment uses an isolated Neon database branch. Any data changes here will not affect production.`;
+            This preview uses an isolated Neon database branch. Changes to its data do not affect production. The branch is deleted when this pull request closes.`;
 
             github.rest.issues.createComment({
               issue_number: context.issue.number,
