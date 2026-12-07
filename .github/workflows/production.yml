@@ -30,20 +30,22 @@ jobs:
         env:
           DATABASE_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}
 
-      # Deploy to Vercel Production
+      # Deploy to Vercel Production. The project is selected by
+      # VERCEL_ORG_ID and VERCEL_PROJECT_ID, so the token only needs access
+      # to that one project.
       - name: Deploy to Vercel Production
-        uses: amondnet/vercel-action@v25
         id: vercel-deploy
-        with:
-          vercel-token: ${{ secrets.VERCEL_TOKEN }}
-          vercel-org-id: ${{ secrets.VERCEL_ORG_ID }}
-          vercel-project-id: ${{ secrets.VERCEL_PROJECT_ID }}
-          vercel-args: '--prod'
-          scope: ${{ secrets.VERCEL_ORG_ID }}
+        run: |
+          url=$(npx --yes vercel@68.6.0 deploy --prod --yes --token "$VERCEL_TOKEN")
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
 
       # Log successful deployment
       - name: Deployment Summary
         run: |
           echo "✅ Production deployment complete"
-          echo "🔗 Production URL: ${{ steps.vercel-deploy.outputs.preview-url }}"
+          echo "🔗 Production URL: ${{ steps.vercel-deploy.outputs.url }}"
           echo "📊 Migrations: Applied successfully"

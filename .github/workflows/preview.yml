@@ -49,17 +49,19 @@ jobs:
         env:
           DATABASE_URL: ${{ steps.neon-branch.outputs.db_url }}
 
-      # Deploy to Vercel Preview
+      # Deploy to Vercel Preview, with the preview branch database passed to
+      # both the build and the running deployment
       - name: Deploy to Vercel Preview
-        uses: amondnet/vercel-action@v25
         id: vercel-deploy
-        with:
-          vercel-token: ${{ secrets.VERCEL_TOKEN }}
-          vercel-org-id: ${{ secrets.VERCEL_ORG_ID }}
-          vercel-project-id: ${{ secrets.VERCEL_PROJECT_ID }}
-          scope: ${{ secrets.VERCEL_ORG_ID }}
+        run: |
+          url=$(npx --yes vercel@68.6.0 deploy --yes --token "$VERCEL_TOKEN" \
+            --build-env DATABASE_URL="$DATABASE_URL" \
+            --env DATABASE_URL="$DATABASE_URL")
+          echo "url=$url" >> "$GITHUB_OUTPUT"
         env:
-          # Use preview branch database for this deployment
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
           DATABASE_URL: ${{ steps.neon-branch.outputs.db_url }}
 
       # Comment on PR with preview information
@@ -71,7 +73,7 @@ jobs:
             // comments on a public repository are public.
             const comment = `## Preview deployment ready
 
-            **Preview URL:** ${{ steps.vercel-deploy.outputs.preview-url }}
+            **Preview URL:** ${{ steps.vercel-deploy.outputs.url }}
 
             **Database:** Neon branch \`preview/pr-${{ github.event.pull_request.number }}\`, with migrations applied.
 
