@@ -6,7 +6,7 @@ DevSignals reads pull request and pipeline history from an Azure DevOps organiza
 
 ![The dashboard in demo mode: metric cards for the selected week above six twelve-week trend charts](./docs/dashboard.png)
 
-The screenshot is the demo, which runs on synthetic data.
+The screenshot is the demo, which runs on synthetic data. A hosted copy of the demo is at [dev-signals-liard.vercel.app/dashboard](https://dev-signals-liard.vercel.app/dashboard). The first request after it has been idle takes several seconds, because each new server instance seeds its own in-memory database.
 
 ## Status
 
@@ -106,6 +106,8 @@ CI runs lint, type checking, all Bun test suites with a 60% per-file coverage th
 ## Deployment
 
 The app is built for Vercel with a Neon Postgres database. Pull requests that change the schema get an isolated Neon branch with the migrations applied. Merging to `main` applies migrations to the production database before deploying. [.github/MIGRATIONS.md](./.github/MIGRATIONS.md) describes that workflow.
+
+The hosted demo is that Vercel deployment with `DEMO_MODE=true` set for production, so it serves synthetic data and never connects to the database. The scheduled ingestion calls are rejected there, because no cron secret is configured.
 
 ## License
 
