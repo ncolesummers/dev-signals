@@ -6,7 +6,7 @@ DevSignals reads pull request and pipeline history from an Azure DevOps organiza
 
 ![The dashboard in demo mode: metric cards for the selected week above six twelve-week trend charts](./docs/dashboard.png)
 
-The screenshot is the demo, which runs on synthetic data. A hosted copy of the demo is at [dev-signals-liard.vercel.app/dashboard](https://dev-signals-liard.vercel.app/dashboard). Its metrics responses are cached at the CDN for an hour, then served stale for up to a week while a fresh copy is fetched, so the hosted figures can lag the generator by a few days. When nothing is cached, the page appears in about a second and the figures follow about six seconds later, while a new server instance starts its in-memory Postgres.
+The screenshot is the demo, which runs on synthetic data. A hosted copy of the demo is at [dev-signals-liard.vercel.app/dashboard](https://dev-signals-liard.vercel.app/dashboard). Its responses from `/api/metrics/weekly`, the endpoint the dashboard reads, are cached at the CDN for an hour, then served stale for up to a week while a fresh copy is fetched, so the hosted figures can be up to a week behind the generator. When nothing is cached, the page appears in about a second and the figures follow about six seconds later, while a new server instance starts its in-memory Postgres.
 
 ## Status
 

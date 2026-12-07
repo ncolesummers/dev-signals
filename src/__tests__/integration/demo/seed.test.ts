@@ -213,6 +213,10 @@ describe("prepareDatabase with the real seeder", () => {
     await clearTables();
   });
 
+  afterAll(() => {
+    log.mockRestore();
+  });
+
   test("loads the demo dataset", async () => {
     await prepareDatabase("demo");
 

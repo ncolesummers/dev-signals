@@ -1,4 +1,12 @@
-import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  describe,
+  expect,
+  mock,
+  spyOn,
+  test,
+} from "bun:test";
 import { prepareDatabase } from "@/lib/db/prepare";
 
 const SEEDED = { pullRequests: 4, ciRuns: 3, flakyRuns: 2, deployments: 1 };
@@ -8,6 +16,10 @@ describe("prepareDatabase", () => {
 
   afterEach(() => {
     log.mockClear();
+  });
+
+  afterAll(() => {
+    log.mockRestore();
   });
 
   test("seeds in demo mode and waits for the seeding to finish", async () => {
