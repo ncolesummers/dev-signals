@@ -13,7 +13,8 @@
  */
 
 import { sql } from "drizzle-orm";
-import { db } from "@/lib/db/client";
+// The raw connection: this code runs while the demo database is being seeded.
+import { db } from "@/lib/db/connection";
 import { rowsOf } from "@/lib/db/rows";
 import { ciRuns } from "@/lib/db/schema";
 import { INGESTION_WINDOW_DAYS } from "./types";

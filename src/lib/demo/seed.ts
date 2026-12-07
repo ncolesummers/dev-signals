@@ -9,7 +9,8 @@
  */
 
 import { sql } from "drizzle-orm";
-import { db } from "@/lib/db/client";
+// The raw connection: this code runs while the demo database is being seeded.
+import { db } from "@/lib/db/connection";
 import { isDemoMode } from "@/lib/db/environment";
 import { ciRuns, pullRequests } from "@/lib/db/schema";
 import {

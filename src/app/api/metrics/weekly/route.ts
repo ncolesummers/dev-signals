@@ -1,5 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import { isDemoMode } from "@/lib/db/environment";
 import {
   calculateWeeklySeries,
   listProjects,
@@ -25,6 +26,21 @@ const querySchema = z.object({
     .default(DEFAULT_WEEKS),
   project: z.string().min(1).max(255).optional(),
 });
+
+/**
+ * Lets a CDN keep demo responses: fresh for an hour, then served stale for
+ * up to a week while a new copy is fetched in the background.
+ *
+ * Demo data is synthetic, public and changes only a little from day to day,
+ * and a visitor should not wait for a new server instance to build its
+ * database. Responses from a real database are never cached this way.
+ */
+export const DEMO_CACHE_CONTROL =
+  "public, max-age=0, s-maxage=3600, stale-while-revalidate=604800";
+
+function cacheHeaders(): HeadersInit {
+  return isDemoMode() ? { "Cache-Control": DEMO_CACHE_CONTROL } : {};
+}
 
 /**
  * GET /api/metrics/weekly
@@ -69,12 +85,10 @@ export async function GET(request: NextRequest) {
       listProjects(),
     ]);
 
-    return NextResponse.json({
-      end,
-      project: project ?? null,
-      projects,
-      weeks,
-    });
+    return NextResponse.json(
+      { end, project: project ?? null, projects, weeks },
+      { headers: cacheHeaders() },
+    );
   } catch (error) {
     console.error("[API] Error calculating weekly metrics:", error);
     return NextResponse.json(

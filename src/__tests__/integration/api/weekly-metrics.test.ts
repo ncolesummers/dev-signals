@@ -1,6 +1,13 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  test,
+} from "bun:test";
 import { NextRequest } from "next/server";
-import { GET } from "@/app/api/metrics/weekly/route";
+import { DEMO_CACHE_CONTROL, GET } from "@/app/api/metrics/weekly/route";
 import { ciRuns, deployments, pullRequests } from "@/lib/db/schema";
 import { testDb as db, initializeTestSchema } from "@/lib/db/test-client";
 import { generateDemoDataset } from "@/lib/demo/dataset";
@@ -27,6 +34,37 @@ describe("GET /api/metrics/weekly", () => {
   });
 
   afterAll(clearTables);
+
+  afterEach(() => {
+    delete process.env.DEMO_MODE;
+  });
+
+  test("does not ask a CDN to cache responses from a real database", async () => {
+    const response = await get("?end=2026-W10");
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBeNull();
+  });
+
+  test("lets a CDN cache demo responses and serve them stale while it refetches", async () => {
+    process.env.DEMO_MODE = "true";
+
+    const response = await get("?end=2026-W10");
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe(DEMO_CACHE_CONTROL);
+    expect(DEMO_CACHE_CONTROL).toContain("s-maxage=3600");
+    expect(DEMO_CACHE_CONTROL).toContain("stale-while-revalidate=604800");
+  });
+
+  test("never marks an error response as cacheable", async () => {
+    process.env.DEMO_MODE = "true";
+
+    const response = await get("?weeks=0");
+
+    expect(response.status).toBe(400);
+    expect(response.headers.get("cache-control")).toBeNull();
+  });
 
   test("returns twelve weeks ending with the current week by default", async () => {
     const response = await get();

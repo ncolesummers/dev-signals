@@ -2,11 +2,14 @@ import {
   afterAll,
   afterEach,
   beforeAll,
+  beforeEach,
   describe,
   expect,
+  spyOn,
   test,
 } from "bun:test";
 import { eq, sql } from "drizzle-orm";
+import { prepareDatabase } from "@/lib/db/prepare";
 import { ciRuns, deployments, pullRequests } from "@/lib/db/schema";
 import { testDb as db, initializeTestSchema } from "@/lib/db/test-client";
 import { DEMO_PROJECTS, generateDemoDataset } from "@/lib/demo/dataset";
@@ -181,6 +184,51 @@ describe("seedDemoDatabase", () => {
     );
 
     await clearTables();
+  });
+});
+
+describe("prepareDatabase with the real seeder", () => {
+  const seedKey = Symbol.for("devsignals.demo.seed");
+  const holder = globalThis as Record<symbol, unknown>;
+  const log = spyOn(console, "log").mockImplementation(() => {});
+
+  // seedDemoDatabase remembers its first call for the life of the process
+  const forgetSeeding = () => {
+    delete holder[seedKey];
+  };
+
+  beforeEach(async () => {
+    await initializeTestSchema();
+    await clearTables();
+    forgetSeeding();
+    process.env.DEMO_MODE = "true";
+    process.env.DEMO_NOW = NOW.toISOString();
+  });
+
+  afterEach(async () => {
+    delete process.env.DEMO_MODE;
+    delete process.env.DEMO_NOW;
+    forgetSeeding();
+    log.mockClear();
+    await clearTables();
+  });
+
+  test("loads the demo dataset", async () => {
+    await prepareDatabase("demo");
+
+    const rows = await db.select().from(pullRequests);
+    expect(rows).toHaveLength(
+      generateDemoDataset({ now: NOW }).pullRequests.length,
+    );
+  });
+
+  test("seeds once however many times it is asked", async () => {
+    await prepareDatabase("demo");
+    const afterFirst = (await db.select().from(pullRequests)).length;
+
+    await prepareDatabase("demo");
+
+    expect((await db.select().from(pullRequests)).length).toBe(afterFirst);
   });
 });
 

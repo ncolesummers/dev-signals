@@ -46,6 +46,25 @@ jobs:
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
 
+      # Check the public site after the deploy. The weekly request is the one
+      # the dashboard makes when it opens, so in demo mode this also puts a
+      # copy in the CDN cache before the first visitor arrives.
+      - name: Smoke test the public site
+        run: |
+          site=$(gh api "repos/$GITHUB_REPOSITORY" --jq '.homepage // ""')
+          site=${site%/}
+          if [ -z "$site" ]; then
+            echo "The repository has no homepage URL set. Skipping."
+            exit 0
+          fi
+          last_week=$(date -u -d '7 days ago' +%G-W%V)
+          for path in /api/health /dashboard "/api/metrics/weekly?end=$last_week&weeks=12"; do
+            curl --fail --silent --show-error --retry 2 --max-time 60 \
+              --output /dev/null --write-out "%{http_code} %{time_total}s $path\n" "$site$path"
+          done
+        env:
+          GH_TOKEN: ${{ github.token }}
+
       # Log successful deployment
       - name: Deployment Summary
         run: |
