@@ -17,7 +17,7 @@ function validateCronSecret(request: NextRequest): boolean {
     return false;
   }
 
-  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+  if (!authHeader?.startsWith("Bearer ")) {
     return false;
   }
 

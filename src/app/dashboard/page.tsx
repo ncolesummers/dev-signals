@@ -116,7 +116,6 @@ export default function DashboardPage() {
           {current ? (
             <Trends weeks={weeks} />
           ) : (
-            // biome-ignore lint/a11y/useSemanticElements: a status message, not a form output
             <p role="status" className="text-sm text-muted-foreground">
               Loading trends
             </p>

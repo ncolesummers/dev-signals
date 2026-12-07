@@ -165,25 +165,25 @@ describe("WeekSelector Component", () => {
   });
 });
 
+// Helper component to test the hook
+function TestComponent() {
+  const { selectedWeek, setSelectedWeek } = useWeekSelection();
+
+  return (
+    <div>
+      <span data-testid="selected-week">{selectedWeek}</span>
+      <button
+        type="button"
+        onClick={() => setSelectedWeek("2025-W01")}
+        data-testid="change-week"
+      >
+        Change Week
+      </button>
+    </div>
+  );
+}
+
 describe("useWeekSelection Hook", () => {
-  // Helper component to test the hook
-  function TestComponent() {
-    const { selectedWeek, setSelectedWeek } = useWeekSelection();
-
-    return (
-      <div>
-        <span data-testid="selected-week">{selectedWeek}</span>
-        <button
-          type="button"
-          onClick={() => setSelectedWeek("2025-W01")}
-          data-testid="change-week"
-        >
-          Change Week
-        </button>
-      </div>
-    );
-  }
-
   test("should initialize with the last complete week", () => {
     render(<TestComponent />);
 

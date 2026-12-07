@@ -156,7 +156,6 @@ export function MetricCard({
     value !== null && value !== undefined ? String(value) : "N/A";
 
   return (
-    // biome-ignore lint/a11y/useSemanticElements: Card component requires role="article" for proper accessibility
     <Card
       className="w-full"
       aria-label={ariaLabel || `${name} metric card`}
@@ -188,7 +187,6 @@ export function MetricCard({
       <CardContent>
         {isLoading ? (
           <div className="flex items-center justify-center py-8">
-            {/* biome-ignore lint/a11y/useSemanticElements: Custom spinner styling requires div */}
             <div
               className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent"
               role="status"
