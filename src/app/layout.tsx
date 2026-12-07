@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
+import { connection } from "next/server";
 import "./globals.css";
 import { isDemoMode } from "@/lib/db/environment";
 
@@ -19,11 +20,17 @@ export const metadata: Metadata = {
     "Engineering metrics dashboard for DORA and pull request flow, built on Azure DevOps data.",
 };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  // Render per request, so the banner reflects the running server's
+  // DEMO_MODE. A prerendered layout would keep whatever the build saw, and a
+  // build without demo mode started with it would show synthetic data
+  // unlabelled.
+  await connection();
+
   return (
     <html lang="en">
       <body

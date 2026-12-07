@@ -30,7 +30,10 @@ export default defineConfig({
   ],
 
   webServer: {
-    command: `bun run build && bun run start -- --port ${E2E_PORT}`,
+    // The build runs without demo mode and the server starts with it, the
+    // way a deployment toggles an environment variable. Anything that reads
+    // DEMO_MODE must do so at request time, not bake it in at build time.
+    command: `DEMO_MODE= DATABASE_URL=postgresql://build:build@localhost:5432/build bun run build && bun run start -- --port ${E2E_PORT}`,
     url: `http://localhost:${E2E_PORT}/api/health`,
     reuseExistingServer: false,
     timeout: 180000,
