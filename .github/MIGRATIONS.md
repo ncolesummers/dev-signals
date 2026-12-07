@@ -16,6 +16,8 @@ This document explains how database migrations work in DevSignals and how to saf
 
 ## Overview
 
+The database steps described here are opt-in. They run only when the repository variable `USE_NEON_DATABASE` is set to `true`. Without it, the preview and cleanup workflows are skipped and merging to `main` deploys without running migrations.
+
 DevSignals uses **GitHub Actions-based migrations** instead of runtime migrations. This approach:
 
 - ✅ **Prevents race conditions** - Migrations run once, not per serverless instance

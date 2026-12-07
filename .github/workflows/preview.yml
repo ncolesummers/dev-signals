@@ -14,6 +14,9 @@ on:
 
 jobs:
   preview:
+    # Neon is opt-in. Without the USE_NEON_DATABASE repository variable this
+    # job is skipped, so no database branch is created or billed.
+    if: vars.USE_NEON_DATABASE == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
