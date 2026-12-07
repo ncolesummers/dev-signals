@@ -45,7 +45,9 @@ const whole = (value: number) => String(value);
  * Shows the selected week's delivery and pull request metrics as cards, each
  * with a status against its target and the change from the week before, and
  * charts of the twelve weeks ending with the selected one. Everything on the
- * page comes from one request to /api/metrics/weekly.
+ * page comes from one request: the opening view from
+ * /api/metrics/weekly/latest, which the server can answer from its cache, and
+ * any other selection from /api/metrics/weekly.
  */
 export default function DashboardPage() {
   const { selectedWeek, setSelectedWeek } = useWeekSelection();
@@ -54,6 +56,12 @@ export default function DashboardPage() {
     selectedWeek,
     project,
   );
+
+  // The opening view is loaded without a week. Its response names the last
+  // complete week, which becomes the selection.
+  React.useEffect(() => {
+    if (data) setSelectedWeek((week) => week ?? data.end);
+  }, [data, setSelectedWeek]);
 
   const weeks = data?.weeks ?? [];
   const current = weeks.at(-1);

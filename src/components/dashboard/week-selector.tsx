@@ -8,12 +8,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  formatWeekRange,
-  getCurrentWeek,
-  getWeekIdentifier,
-  shiftWeek,
-} from "@/lib/utils/week";
+import { formatWeekRange, getWeekIdentifier } from "@/lib/utils/week";
 
 export interface WeekOption {
   /**
@@ -150,22 +145,17 @@ export function WeekSelector({
 /**
  * Holds the selected week.
  *
- * Starts on the last complete week, because the current week is partial
- * until Sunday and nearly empty on a Monday.
- *
- * The week is null until the component has mounted. "This week" depends on
- * the clock, and the page is prerendered at build time, so choosing a week
- * during render would bake the build date into the HTML.
+ * The week is null until one is chosen. The dashboard opens without one,
+ * asks the server for the last complete week (the current week is partial
+ * until Sunday and nearly empty on a Monday), and selects the week the
+ * response names. Choosing a week from the browser's clock during render
+ * would also bake the build date into the prerendered HTML.
  *
  * @example
  * const { selectedWeek, setSelectedWeek } = useWeekSelection();
  */
 export function useWeekSelection() {
   const [selectedWeek, setSelectedWeek] = React.useState<string | null>(null);
-
-  React.useEffect(() => {
-    setSelectedWeek((week) => week ?? shiftWeek(getCurrentWeek(), -1));
-  }, []);
 
   return {
     selectedWeek,

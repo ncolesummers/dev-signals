@@ -7,6 +7,10 @@
     {
       "path": "/api/ingest/ci-runs",
       "schedule": "0 1 * * *"
+    },
+    {
+      "path": "/api/metrics/weekly/latest/12",
+      "schedule": "30 1 * * *"
     }
   ]
 }
